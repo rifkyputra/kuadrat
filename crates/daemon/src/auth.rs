@@ -13,6 +13,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
+use axum::http::uri::Authority;
+use axum::http::{header, HeaderMap, Uri};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -20,6 +22,9 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Shortest token file the daemon will accept.
 const MIN_TOKEN_LEN: usize = 32;
+
+/// Name of the browser session cookie. It holds the token itself.
+pub const SESSION_COOKIE: &str = "kuadrat_session";
 
 /// The daemon's API token. `Debug` never prints it.
 pub struct ApiToken {
@@ -125,10 +130,169 @@ impl ApiToken {
     }
 }
 
+/// DNS-rebinding guard: `Host` must be a loopback IP literal or `localhost`,
+/// on any port (an SSH tunnel often remaps it).
+pub fn host_allowed(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<Authority>() else {
+        return false;
+    };
+    let name = authority.host();
+    if name.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let literal = name.trim_start_matches('[').trim_end_matches(']');
+    literal
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// How a request presented the token, if it did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Credential {
+    Bearer(String),
+    Cookie(String),
+    None,
+}
+
+/// The credential on a request. A bearer header wins over a cookie.
+pub fn credential(headers: &HeaderMap) -> Credential {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim);
+    if let Some(token) = bearer {
+        return Credential::Bearer(token.to_string());
+    }
+    match session_cookie(headers) {
+        Some(token) => Credential::Cookie(token),
+        None => Credential::None,
+    }
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, value)| value.to_string())
+}
+
+/// CSRF check for cookie-authenticated non-safe requests and the login POST.
+///
+/// `Sec-Fetch-Site`, when present, must be `same-origin`; otherwise `Origin`,
+/// when present, must name the same `host:port` as `Host`; with neither, no.
+/// `SameSite` alone is not enough: cookies ignore ports, so another app on
+/// `localhost:<any>` is same-site.
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers.get("sec-fetch-site") {
+        return site.as_bytes() == b"same-origin";
+    }
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Ok(origin) = origin.parse::<Uri>() else {
+        return false;
+    };
+    match origin.authority() {
+        Some(authority) => authority.as_str().eq_ignore_ascii_case(host),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.append(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        map
+    }
+
+    #[test]
+    fn host_allowlist_is_loopback_on_any_port() {
+        for (host, ok) in [
+            ("127.0.0.1:7457", true),
+            ("127.0.0.53:9999", true),
+            ("[::1]:7457", true),
+            ("localhost:8080", true),
+            ("localhost", true),
+            ("evil.example:7457", false),
+            ("127.0.0.1.evil.example", false),
+            ("10.0.0.1:7457", false),
+        ] {
+            assert_eq!(host_allowed(&headers(&[("host", host)])), ok, "{host}");
+        }
+        assert!(!host_allowed(&HeaderMap::new()), "missing Host");
+    }
+
+    #[test]
+    fn credential_prefers_bearer_over_cookie() {
+        assert_eq!(
+            credential(&headers(&[("authorization", "Bearer abc")])),
+            Credential::Bearer("abc".into())
+        );
+        assert_eq!(
+            credential(&headers(&[("cookie", "theme=dark; kuadrat_session=xyz")])),
+            Credential::Cookie("xyz".into())
+        );
+        assert_eq!(
+            credential(&headers(&[
+                ("cookie", "kuadrat_session=xyz"),
+                ("authorization", "Bearer abc"),
+            ])),
+            Credential::Bearer("abc".into())
+        );
+        assert_eq!(
+            credential(&headers(&[("cookie", "other=1")])),
+            Credential::None
+        );
+        assert_eq!(credential(&HeaderMap::new()), Credential::None);
+    }
+
+    #[test]
+    fn same_origin_by_sec_fetch_site() {
+        for (site, ok) in [
+            ("same-origin", true),
+            ("same-site", false),
+            ("cross-site", false),
+            ("none", false),
+        ] {
+            let h = headers(&[
+                ("host", "127.0.0.1:7457"),
+                ("origin", "http://127.0.0.1:7457"),
+                ("sec-fetch-site", site),
+            ]);
+            assert_eq!(same_origin(&h), ok, "{site}");
+        }
+    }
+
+    #[test]
+    fn same_origin_by_origin_when_sec_fetch_site_is_absent() {
+        let with =
+            |origin: &str| same_origin(&headers(&[("host", "localhost:7457"), ("origin", origin)]));
+        assert!(with("http://localhost:7457"));
+        assert!(!with("http://localhost:3000"), "another app on localhost");
+        assert!(!with("null"));
+        assert!(!with("http://evil.example"));
+        assert!(!same_origin(&headers(&[("host", "localhost:7457")])));
+    }
 
     #[test]
     fn creates_a_64_hex_token_with_mode_0600() {
