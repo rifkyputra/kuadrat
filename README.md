@@ -23,6 +23,8 @@ sudo kuadrat deploy myapp /srv/myapp --route myapp.example.com:3000
 # /srv/myapp: a repo with a Containerfile + kuadrat.json. Done → https://myapp.example.com
 ```
 
+![Deploying an app from the kuadrat console: the deploy timeline goes from detect to healthcheck live, then the dashboard shows three apps running](docs/assets/demo.gif)
+
 Static binaries for x86_64 and aarch64. Needs Podman 4.4+, systemd (cgroups v2), and Caddy for routing.
 [Your first deploy →](#your-first-deploy)
 
@@ -107,6 +109,12 @@ kuadrat if you want the smallest moving parts on a single VPS and already trust 
   deploy's stages, tail a journal, and reconcile after a crash. Deliberately no `remove` and no
   secrets — it proposes, a human approves the irreversible
 - **Events** — typed and subscribable; kuadrat emits, subscribers deliver
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/console-light.png" />
+  <img alt="The kuadrat operator console: three apps running, each with its last deploy" src="docs/assets/console-dark.png" width="100%" />
+</picture>
 
 ## Guide
 
