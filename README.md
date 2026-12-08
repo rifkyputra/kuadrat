@@ -159,6 +159,7 @@ Then:
 kuadrat list                      # kuadrat-managed workloads
 kuadrat status worker             # Running / Stopped / Failed / Not installed / Unknown
 journalctl -u kuadrat-worker -f   # logs — it's a normal systemd unit
+sudo kuadrat restart worker       # also start / stop — no rebuild, refused mid-deploy
 sudo kuadrat remove worker
 ```
 

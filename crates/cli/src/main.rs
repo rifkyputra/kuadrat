@@ -5,7 +5,7 @@ use kuadrat_core::events::null::NullSink;
 use kuadrat_core::exec::local::LocalExecutor;
 use kuadrat_core::fs::local::LocalFileSystem;
 use kuadrat_core::spec::WorkloadSpec;
-use kuadrat_core::workloads::apply::{apply, remove, Paths};
+use kuadrat_core::workloads::apply::{apply, power, remove, Paths, Power};
 use kuadrat_core::workloads::query::{list, status};
 
 mod args;
@@ -35,6 +35,12 @@ enum Command {
     Remove { name: String },
     /// Show a workload's state
     Status { name: String },
+    /// Start an installed workload (no rebuild, no redeploy)
+    Start { name: String },
+    /// Stop a workload; it stays stopped until started or redeployed
+    Stop { name: String },
+    /// Restart an installed workload (no rebuild, no redeploy)
+    Restart { name: String },
     /// List kuadrat-managed workloads
     List,
     /// Build a repo's image without deploying it
@@ -116,6 +122,9 @@ async fn main() -> Result<()> {
             let state = status(&exec, &fsys, &paths, &name).await?;
             println!("{}", state.label());
         }
+        Command::Start { name } => power_cmd(&exec, &fsys, &paths, &name, Power::Start).await?,
+        Command::Stop { name } => power_cmd(&exec, &fsys, &paths, &name, Power::Stop).await?,
+        Command::Restart { name } => power_cmd(&exec, &fsys, &paths, &name, Power::Restart).await?,
         Command::List => {
             for name in list(&fsys, &paths).await? {
                 println!("{name}");
@@ -272,5 +281,30 @@ async fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// `kuadrat start|stop|restart <name>`: the same action as the web UI's
+/// buttons, run in-process. Refused while the store shows a deploy of the
+/// app in flight — that deploy owns the unit until it finishes.
+async fn power_cmd(
+    exec: &LocalExecutor,
+    fsys: &LocalFileSystem,
+    paths: &Paths,
+    name: &str,
+    action: Power,
+) -> Result<()> {
+    if paths.db_path.exists() {
+        let store = kuadrat_core::store::Store::open(&paths.db_path)?;
+        if store.in_progress_deploys()?.iter().any(|d| d.app == name) {
+            anyhow::bail!(
+                "{name} is deploying; wait for the deploy to finish before you {}",
+                action.as_str()
+            );
+        }
+    }
+    power(exec, fsys, paths, name, action).await?;
+    let state = status(exec, fsys, paths, name).await?;
+    println!("{} {name}: {}", action.as_str(), state.label());
     Ok(())
 }

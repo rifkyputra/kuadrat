@@ -11,7 +11,8 @@ use kuadrat_core::events::StoredEvent;
 use kuadrat_core::logs::{follow, tail};
 use kuadrat_core::spec::{Route, WorkloadSpec};
 use kuadrat_core::store::AppConfig;
-use kuadrat_core::workloads::query::status;
+use kuadrat_core::workloads::apply::{power, Power};
+use kuadrat_core::workloads::query::{status, WorkloadState};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -37,6 +38,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps", get(list_apps).post(register))
         .route("/api/apps/:name", get(get_app))
         .route("/api/apps/:name/deploy", post(deploy))
+        .route("/api/apps/:name/start", post(start_app))
+        .route("/api/apps/:name/stop", post(stop_app))
+        .route("/api/apps/:name/restart", post(restart_app))
         .route("/hooks/github/:app", post(crate::hooks::github))
         .route("/hooks/gitlab/:app", post(crate::hooks::gitlab))
         .route("/api/reconcile", post(reconcile_api))
@@ -188,7 +192,14 @@ async fn deploy(
         Ok(id) => id,
         // A browser pressed the button: answer with a page that says why,
         // not the JSON error shape a script would want.
-        Err(e) if html => return Ok(crate::pages::deploy_refused(&name, e.status(), e.message())),
+        Err(e) if html => {
+            return Ok(crate::pages::action_refused(
+                &name,
+                "start a deploy",
+                e.status(),
+                e.message(),
+            ))
+        }
         Err(e) => return Err(e),
     };
 
@@ -197,6 +208,92 @@ async fn deploy(
     } else {
         Ok((StatusCode::OK, Json(DeployAccepted { deploy_id })).into_response())
     }
+}
+
+#[derive(Serialize)]
+pub struct PowerOut {
+    pub name: String,
+    pub action: &'static str,
+    /// Host truth after the action, the same labels `AppSummary.status` uses.
+    pub status: String,
+}
+
+async fn start_app(
+    st: State<AppState>,
+    name: Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    power_action(st, name, headers, Power::Start).await
+}
+
+async fn stop_app(
+    st: State<AppState>,
+    name: Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    power_action(st, name, headers, Power::Stop).await
+}
+
+async fn restart_app(
+    st: State<AppState>,
+    name: Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    power_action(st, name, headers, Power::Restart).await
+}
+
+/// `POST /api/apps/:name/{start,stop,restart}`: act on the installed unit
+/// without redeploying. Refused (409) while a deploy of the app is in flight —
+/// the deploy owns the unit until it finishes — and for an app with no unit.
+/// A browser is sent back to the app page; an API client gets the new status.
+async fn power_action(
+    State(st): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    action: Power,
+) -> ApiResult<Response> {
+    let result = run_power(&st, &name, action).await;
+    match (result, wants_html(&headers)) {
+        (Ok(_), true) => Ok(
+            Redirect::to(&format!("/app/{}", crate::pages::path_segment(&name))).into_response(),
+        ),
+        (Ok(status), false) => Ok(Json(PowerOut {
+            name,
+            action: action.as_str(),
+            status,
+        })
+        .into_response()),
+        (Err(e), true) => Ok(crate::pages::action_refused(
+            &name,
+            action.as_str(),
+            e.status(),
+            e.message(),
+        )),
+        (Err(e), false) => Err(e),
+    }
+}
+
+async fn run_power(st: &AppState, name: &str, action: Power) -> ApiResult<String> {
+    registration(st, name)?;
+    // Held across the systemctl call so a deploy cannot be accepted between
+    // the busy check and the action.
+    let _trigger = st.trigger_lock.lock().await;
+    ensure_not_busy(st, name)?;
+    let before = status(&*st.exec, &*st.fsys, &st.paths, name)
+        .await
+        .map_err(|e| ApiError::internal(format!("reading status of {name}: {e:#}")))?;
+    if before == WorkloadState::NotInstalled {
+        return Err(ApiError::conflict(format!(
+            "{name} is not installed; deploy it first"
+        )));
+    }
+    power(&*st.exec, &*st.fsys, &st.paths, name, action)
+        .await
+        .map_err(|e| ApiError::internal(format!("{} {name}: {e:#}", action.as_str())))?;
+    Ok(match status(&*st.exec, &*st.fsys, &st.paths, name).await {
+        Ok(s) => s.label().to_string(),
+        Err(_) => "Unknown".to_string(),
+    })
 }
 
 /// Reject an app that already has an in-flight deploy. Hooks call this before

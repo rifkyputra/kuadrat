@@ -149,6 +149,45 @@ pub async fn remove(
     Ok(())
 }
 
+/// What an operator can do to an installed workload without redeploying it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Power {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Power::Start => "start",
+            Power::Stop => "stop",
+            Power::Restart => "restart",
+        }
+    }
+}
+
+/// Start, stop or restart an installed workload's main unit. Leaves the unit
+/// file, its tasks' timers and the spec alone — the next deploy or reboot
+/// still converges on the spec (a stopped `Restart=always` unit stays stopped
+/// until started; it is not re-enabled behind the operator's back).
+///
+/// Refuses a workload that is not installed, and a unit file kuadrat does not
+/// own — the same ownership gate `remove` applies.
+pub async fn power(
+    exec: &dyn Executor,
+    fsys: &dyn FileSystem,
+    paths: &Paths,
+    name: &str,
+    action: Power,
+) -> Result<()> {
+    let path = unit_path(paths, name);
+    if !ensure_owned(fsys, &path, MANAGED_MARKER, action.as_str()).await? {
+        bail!("{name} is not installed; deploy it first");
+    }
+    systemctl(exec, &[action.as_str().to_string(), unit_name(name)]).await
+}
+
 /// Delete this app's task files whose unit stem is not in `keep`, disabling
 /// each stale `.timer` first (while systemd still knows it). Ownership-gated:
 /// a matching filename without the managed marker is refused, never deleted.
@@ -672,5 +711,70 @@ mod tests {
             fake.calls()[1].1,
             vec!["start".to_string(), "kuadrat-nginx".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_power {
+    use super::*;
+    use crate::exec::fake::FakeExecutor;
+    use crate::exec::CommandOutput;
+    use crate::fs::fake::FakeFileSystem;
+
+    fn ok() -> CommandOutput {
+        CommandOutput {
+            status: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn power_runs_systemctl_on_the_installed_unit() {
+        let paths = Paths::rooted(std::path::Path::new("/r"));
+        let fs = FakeFileSystem::new();
+        fs.insert(unit_path(&paths, "web"), &format!("{MANAGED_MARKER}\n"));
+        let fake = FakeExecutor::new();
+        fake.expect_call("systemctl", &["restart", "kuadrat-web"], ok());
+
+        power(&fake, &fs, &paths, "web", Power::Restart)
+            .await
+            .expect("power");
+        assert_eq!(
+            fake.calls(),
+            vec![(
+                "systemctl".to_string(),
+                vec!["restart".to_string(), "kuadrat-web".to_string()]
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn power_refuses_a_workload_that_is_not_installed() {
+        let fake = FakeExecutor::new();
+        let err = power(
+            &fake,
+            &FakeFileSystem::new(),
+            &Paths::rooted(std::path::Path::new("/r")),
+            "web",
+            Power::Stop,
+        )
+        .await
+        .expect_err("absent");
+        assert!(format!("{err:#}").contains("not installed"), "{err:#}");
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn power_refuses_a_unit_kuadrat_does_not_own() {
+        let paths = Paths::rooted(std::path::Path::new("/r"));
+        let fs = FakeFileSystem::new();
+        fs.insert(unit_path(&paths, "web"), "[Container]\n");
+        let fake = FakeExecutor::new();
+        let err = power(&fake, &fs, &paths, "web", Power::Stop)
+            .await
+            .expect_err("foreign");
+        assert!(format!("{err:#}").contains("refusing to stop"), "{err:#}");
+        assert!(fake.calls().is_empty());
     }
 }

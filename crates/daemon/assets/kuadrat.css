@@ -1029,6 +1029,15 @@ button:disabled {
   background: var(--surface-hover);
 }
 
+.button-danger {
+  color: var(--err);
+}
+
+.button-danger:hover {
+  border-color: color-mix(in srgb, var(--err) 50%, transparent);
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+}
+
 .checks {
   margin: 0;
   padding-left: 18px;

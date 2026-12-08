@@ -548,6 +548,20 @@ pub(crate) async fn app_detail(
                 @if let Some(d) = busy {
                     a class="button button-ghost" href={ "/deploy/" (d.id) } { "Deploying… view" }
                 }
+                @let api = format!("/api/apps/{}", path_segment(&config.name));
+                @if status_label == "Running" {
+                    form id="restart" method="post" action={ (api) "/restart" } {
+                        button class="button-ghost" type="submit" disabled[busy.is_some()] { "Restart" }
+                    }
+                    form id="stop" method="post" action={ (api) "/stop" }
+                        onsubmit="return confirm('Stop this app? It stays stopped until you start or redeploy it.')" {
+                        button class="button-ghost button-danger" type="submit" disabled[busy.is_some()] { "Stop" }
+                    }
+                } @else if status_label != "Not installed" {
+                    form id="start" method="post" action={ (api) "/start" } {
+                        button class="button-ghost" type="submit" disabled[busy.is_some()] { "Start" }
+                    }
+                }
                 form id="redeploy" method="post" action={ "/api/apps/" (path_segment(&config.name)) "/deploy" } {
                     button type="submit" disabled[busy.is_some()] {
                         @if deploys.is_empty() { "Deploy" } @else { "Redeploy" }
@@ -1002,16 +1016,17 @@ pub fn not_found(what: &str) -> Response {
     (StatusCode::NOT_FOUND, layout("Not found", Nav::None, body)).into_response()
 }
 
-/// A browser's deploy request that was refused (already deploying, invalid
-/// spec, …): the reason in a sentence on a page, not a JSON blob.
-pub(crate) fn deploy_refused(name: &str, code: StatusCode, reason: &str) -> Response {
+/// A browser's action that was refused (a deploy while one is running, an
+/// invalid spec, stopping an app that is not installed, …): the reason in a
+/// sentence on a page, not a JSON blob.
+pub(crate) fn action_refused(name: &str, what: &str, code: StatusCode, reason: &str) -> Response {
     let body = html! {
-        (crumbs(&[("Apps", Some("/".into())), (name, Some(app_href(name))), ("Deploy", None)]))
-        h1 { "Could not start a deploy" }
-        div id="deploy-error" class="notice notice-err" role="alert" { (reason) }
+        (crumbs(&[("Apps", Some("/".into())), (name, Some(app_href(name))), (what, None)]))
+        h1 { "Could not " (what) }
+        div id="action-error" class="notice notice-err" role="alert" { (reason) }
         p { a class="button button-ghost" href=(app_href(name)) { "Back to " (name) } }
     };
-    (code, layout("Deploy refused", Nav::Apps, body)).into_response()
+    (code, layout("Refused", Nav::Apps, body)).into_response()
 }
 
 /// A store read that failed outright, distinct from `not_found`: this is not
@@ -1564,8 +1579,117 @@ mod tests {
         let res = app.oneshot(req).await.expect("send");
         assert!(res.status().is_client_error(), "{}", res.status());
         let body = body_text(res).await;
-        assert!(body.contains(r#"id="deploy-error""#), "{body}");
+        assert!(body.contains(r#"id="action-error""#), "{body}");
         assert!(body.contains("<html"), "{body}");
+    }
+
+    /// The power buttons follow the unit's state: none before the first
+    /// deploy, Start when stopped, Restart + Stop when running.
+    #[tokio::test]
+    async fn the_power_buttons_follow_the_units_state() {
+        let (app, store, _hub, _d) = harness_parts();
+        register(&store, "web");
+        let body = body_text(app.oneshot(get("/app/web")).await.expect("send")).await;
+        for id in [r#"id="start""#, r#"id="stop""#, r#"id="restart""#] {
+            assert!(!body.contains(id), "{id} on a not-installed app: {body}");
+        }
+
+        let (app, store, _d) = harness_with_installed_unit("active");
+        register(&store, "web");
+        let body = body_text(app.oneshot(get("/app/web")).await.expect("send")).await;
+        assert!(
+            body.contains(r#"id="stop""#) && body.contains(r#"id="restart""#),
+            "{body}"
+        );
+        assert!(!body.contains(r#"id="start""#), "{body}");
+
+        let (app, store, _d) = harness_with_installed_unit("inactive");
+        register(&store, "web");
+        let body = body_text(app.oneshot(get("/app/web")).await.expect("send")).await;
+        assert!(body.contains(r#"id="start""#), "{body}");
+        assert!(!body.contains(r#"id="stop""#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn stop_from_a_browser_redirects_back_to_the_app() {
+        let (app, store, _d) = harness_with_installed_unit("active");
+        register(&store, "web");
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/apps/web/stop")
+            .header("accept", "text/html")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("send");
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+            Some("/app/web")
+        );
+    }
+
+    #[tokio::test]
+    async fn power_on_a_not_installed_app_is_a_conflict() {
+        let (app, store, _hub, _d) = harness_parts();
+        register(&store, "web");
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/apps/web/restart")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("send");
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert!(body_text(res).await.contains("not installed"));
+    }
+
+    #[tokio::test]
+    async fn power_is_refused_while_the_app_is_deploying() {
+        let (app, store, _d) = harness_with_installed_unit("active");
+        register(&store, "web");
+        store.create_deploy("web").expect("create");
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/apps/web/stop")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("send");
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+
+    /// A daemon whose `web` unit file exists (kuadrat-owned) and whose
+    /// `systemctl is-active` answers `state`.
+    fn harness_with_installed_unit(
+        state: &str,
+    ) -> (
+        axum::Router,
+        std::sync::Arc<kuadrat_core::store::Store>,
+        tempfile::TempDir,
+    ) {
+        use kuadrat_core::exec::fake::FakeExecutor;
+        use kuadrat_core::exec::CommandOutput;
+        use kuadrat_core::fs::fake::FakeFileSystem;
+        use kuadrat_core::store::Store;
+        use kuadrat_core::workloads::paths::{unit_path, Paths};
+        use kuadrat_core::workloads::render::MANAGED_MARKER;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(Store::open(&dir.path().join("k.db")).expect("store"));
+        let paths = Paths::rooted(dir.path());
+        let fsys = FakeFileSystem::new();
+        fsys.insert(unit_path(&paths, "web"), &format!("{MANAGED_MARKER}\n"));
+        let exec = FakeExecutor::new();
+        let out = |stdout: &str| CommandOutput {
+            status: 0,
+            stdout: format!("{stdout}\n"),
+            stderr: String::new(),
+        };
+        exec.expect_call("systemctl", &["is-active", "kuadrat-web"], out(state));
+        exec.expect("systemctl", out(""));
+        exec.expect("journalctl", out(""));
+        let state =
+            crate::state::AppState::new(Arc::new(exec), Arc::new(fsys), store.clone(), paths);
+        (crate::api::router(state), store, dir)
     }
 
     #[tokio::test]
