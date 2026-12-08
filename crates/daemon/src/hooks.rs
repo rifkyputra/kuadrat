@@ -429,6 +429,7 @@ mod tests {
             Arc::new(FakeFileSystem::new()),
             store.clone(),
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         if configured {
             state.hook_secret = Some(Arc::new(secret()));
@@ -531,6 +532,25 @@ mod tests {
         assert!(parse_push(br#"{"ref":"refs/heads/main","after":"--help"}"#).is_none());
         // Garbage is not a push.
         assert!(parse_push(b"not json").is_none());
+    }
+
+    /// Hooks arrive through a reverse proxy with a public `Host` and no API
+    /// token; the forge's signature is their authentication.
+    #[tokio::test]
+    async fn a_signed_hook_with_a_public_host_needs_no_token() {
+        let h = hook_harness(true);
+        let body =
+            br#"{"ref":"refs/heads/main","after":"1111111111111111111111111111111111111111"}"#;
+        let mut req = hook_request(
+            "/hooks/github/web",
+            body,
+            ("x-hub-signature-256", github_header(body)),
+        );
+        req.headers_mut()
+            .insert("host", "deploy.example.com".parse().expect("host"));
+        let response = h.app.oneshot(req).await.expect("send");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(body_json(response).await.get("deploy_id").is_some());
     }
 
     #[tokio::test]
@@ -851,6 +871,7 @@ mod tests {
             Arc::new(FakeFileSystem::new()),
             store,
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         state.hook_secret = Some(Arc::new(secret()));
         let app = router(state.clone());
@@ -873,17 +894,17 @@ mod tests {
         exec.fetch_started.notified().await;
 
         let api = tokio::spawn(
-            app.clone().oneshot(
+            app.clone().oneshot(crate::api::tests::authed(
                 Request::builder()
                     .method("POST")
                     .uri("/api/apps/web/deploy")
                     .body(Body::empty())
                     .expect("api request"),
-            ),
+            )),
         );
         let new_repo = dir.path().join("repo-b").to_string_lossy().into_owned();
         let registration = tokio::spawn(
-            app.oneshot(
+            app.oneshot(crate::api::tests::authed(
                 Request::builder()
                     .method("POST")
                     .uri("/api/apps")
@@ -892,7 +913,7 @@ mod tests {
                         serde_json::json!({"name":"web", "repo_path":new_repo}).to_string(),
                     ))
                     .expect("registration request"),
-            ),
+            )),
         );
         tokio::task::yield_now().await;
         assert!(!api.is_finished(), "API trigger bypassed the hook guard");
@@ -931,6 +952,7 @@ mod tests {
             Arc::new(FakeFileSystem::new()),
             Arc::new(Store::open(&dir.path().join("k.db")).expect("store")),
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
 
         let err = run_git(

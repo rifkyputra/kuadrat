@@ -43,6 +43,10 @@ pub async fn serve(config: Config) -> Result<()> {
         Some(root) => Paths::rooted(root),
         None => Paths::default(),
     };
+    // Before reconcile: a bad token file stops startup before anything runs.
+    let api_token = Arc::new(
+        auth::ApiToken::load_or_create(&paths.token_path).context("loading the API token")?,
+    );
     let store = Arc::new(Store::open(&paths.db_path)?);
 
     let mut state = AppState::new(
@@ -50,6 +54,7 @@ pub async fn serve(config: Config) -> Result<()> {
         Arc::new(LocalFileSystem),
         store,
         paths,
+        api_token,
     );
     state.hook_secret = hooks::HookSecret::from_env()
         .context("loading inbound hook secret")?

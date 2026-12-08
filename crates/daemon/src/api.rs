@@ -21,8 +21,20 @@ use crate::pages::wants_html;
 use crate::state::{spec_for, AppState};
 use crate::stream::{events_sse, lines_sse};
 
+/// Every route but the exempt ones sits behind `auth::require`.
+///
+/// Exempt: `/hooks/*` (authenticated by the forge's signature, and reached
+/// through a reverse proxy with a public `Host`), `/assets/*` (static), and
+/// the sign-in pages themselves.
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let open = Router::new()
+        .route("/hooks/github/:app", post(crate::hooks::github))
+        .route("/hooks/gitlab/:app", post(crate::hooks::gitlab))
+        .route("/assets/htmx.min.js", get(crate::assets::htmx))
+        .route("/assets/sse.min.js", get(crate::assets::sse))
+        .route("/assets/kuadrat.css", get(crate::assets::css));
+
+    let guarded = Router::new()
         .route("/", get(crate::pages::index))
         .route("/app/:name", get(crate::pages::app_detail))
         .route("/app/:name/logs/stream", get(crate::pages::app_log_stream))
@@ -41,17 +53,17 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps/:name/start", post(start_app))
         .route("/api/apps/:name/stop", post(stop_app))
         .route("/api/apps/:name/restart", post(restart_app))
-        .route("/hooks/github/:app", post(crate::hooks::github))
-        .route("/hooks/gitlab/:app", post(crate::hooks::gitlab))
         .route("/api/reconcile", post(reconcile_api))
         .route("/api/apps/:name/logs", get(logs))
         .route("/api/apps/:name/logs/stream", get(logs_stream))
         .route("/api/deploys/:id", get(get_deploy))
         .route("/api/deploys/:id/events", get(deploy_events))
-        .route("/assets/htmx.min.js", get(crate::assets::htmx))
-        .route("/assets/sse.min.js", get(crate::assets::sse))
-        .route("/assets/kuadrat.css", get(crate::assets::css))
-        .with_state(state)
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::require,
+        ));
+
+    open.merge(guarded).with_state(state)
 }
 
 // ---------------------------------------------------------------- wire types
@@ -621,6 +633,24 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use tower::ServiceExt;
 
+    /// The token every harness pins, so tests can present it.
+    pub(crate) const TEST_TOKEN: &str = "test-token-0123456789abcdef0123456789abcdef";
+
+    pub(crate) fn test_token() -> Arc<crate::auth::ApiToken> {
+        Arc::new(crate::auth::ApiToken::for_tests(TEST_TOKEN))
+    }
+
+    /// What every real client sends: a loopback `Host` and the bearer token.
+    pub(crate) fn authed(mut req: Request<Body>) -> Request<Body> {
+        let headers = req.headers_mut();
+        headers.insert("host", "127.0.0.1:7457".parse().expect("host"));
+        headers.insert(
+            "authorization",
+            format!("Bearer {TEST_TOKEN}").parse().expect("bearer"),
+        );
+        req
+    }
+
     fn ok() -> CommandOutput {
         CommandOutput {
             status: 0,
@@ -645,6 +675,7 @@ pub(crate) mod tests {
             Arc::new(FakeFileSystem::new()),
             store.clone(),
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         state.hub = Arc::new(BroadcastSink::with_capacity(capacity));
         let hub = state.hub.clone();
@@ -659,7 +690,7 @@ pub(crate) mod tests {
     /// The deploy route needs a spec it can actually read: `spec_for` goes
     /// through `std::fs`, so a fake filesystem does not reach it. The repo
     /// lives in the same `TempDir` the store does, so it dies with the test.
-    fn harness_with_spec() -> (Router, Arc<Store>, Arc<BroadcastSink>, TempDir) {
+    pub(crate) fn harness_with_spec() -> (Router, Arc<Store>, Arc<BroadcastSink>, TempDir) {
         let (app, store, hub, dir) = harness_parts();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
@@ -715,6 +746,7 @@ pub(crate) mod tests {
             Arc::new(FakeFileSystem::new()),
             store.clone(),
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         state.hub = Arc::new(BroadcastSink::with_capacity(256));
         let hub = state.hub.clone();
@@ -748,6 +780,7 @@ pub(crate) mod tests {
             Arc::new(FakeFileSystem::new()),
             store.clone(),
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         state.hub = Arc::new(BroadcastSink::with_capacity(256));
         let hub = state.hub.clone();
@@ -768,57 +801,69 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn get(path: &str) -> Request<Body> {
-        Request::builder()
-            .uri(path)
-            .body(Body::empty())
-            .expect("request")
+        authed(
+            Request::builder()
+                .uri(path)
+                .body(Body::empty())
+                .expect("request"),
+        )
     }
 
     fn post_json(path: &str, body: serde_json::Value) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .expect("request")
+        authed(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request"),
+        )
     }
 
     fn post(path: &str) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri(path)
-            .body(Body::empty())
-            .expect("request")
+        authed(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .body(Body::empty())
+                .expect("request"),
+        )
     }
 
     /// A browser's request: no body, but an `Accept` header a browser actually
     /// sends. `wants_html` keys on this.
     fn post_html(path: &str) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("accept", "text/html")
-            .body(Body::empty())
-            .expect("request")
+        authed(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .expect("request"),
+        )
     }
 
     /// A form submission, the shape a plain HTML `<form>` sends — distinct
     /// from `post_json`, which is what the JSON API expects instead.
     pub(crate) fn post_form(path: &str, body: &str) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(Body::from(body.to_string()))
-            .expect("request")
+        authed(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .expect("request"),
+        )
     }
 
     fn get_resuming(path: &str, last: &str) -> Request<Body> {
-        Request::builder()
-            .uri(path)
-            .header("last-event-id", last)
-            .body(Body::empty())
-            .expect("request")
+        authed(
+            Request::builder()
+                .uri(path)
+                .header("last-event-id", last)
+                .body(Body::empty())
+                .expect("request"),
+        )
     }
 
     async fn body_json(res: Response) -> serde_json::Value {
@@ -1028,6 +1073,7 @@ pub(crate) mod tests {
             Arc::new(FakeFileSystem::new()),
             store,
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
 
         let res = router(state)
@@ -1694,6 +1740,7 @@ pub(crate) mod tests {
             Arc::new(FakeFileSystem::new()),
             store,
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         state.hub = Arc::new(BroadcastSink::with_capacity(256));
         let app = router(state);

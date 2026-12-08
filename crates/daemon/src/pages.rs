@@ -1047,8 +1047,8 @@ fn store_unavailable(what: &str, e: anyhow::Error) -> Response {
 #[cfg(test)]
 mod tests {
     use crate::api::tests::{
-        body_text, get, harness_parts, harness_with_failing_logs, harness_with_journal, post_form,
-        register, sse_raw_data, stage_event,
+        authed, body_text, get, harness_parts, harness_with_failing_logs, harness_with_journal,
+        post_form, register, sse_raw_data, stage_event,
     };
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -1060,11 +1060,13 @@ mod tests {
     /// itself — distinct from a plain `get`, which carries neither the header
     /// nor a `?resume=`.
     fn get_resuming(path: &str, last: &str) -> Request<Body> {
-        Request::builder()
-            .uri(path)
-            .header("last-event-id", last)
-            .body(Body::empty())
-            .expect("request")
+        authed(
+            Request::builder()
+                .uri(path)
+                .header("last-event-id", last)
+                .body(Body::empty())
+                .expect("request"),
+        )
     }
 
     /// A terminal deploy renders its whole timeline and attaches no stream —
@@ -1576,7 +1578,7 @@ mod tests {
             .header("accept", "text/html")
             .body(Body::empty())
             .expect("request");
-        let res = app.oneshot(req).await.expect("send");
+        let res = app.oneshot(authed(req)).await.expect("send");
         assert!(res.status().is_client_error(), "{}", res.status());
         let body = body_text(res).await;
         assert!(body.contains(r#"id="action-error""#), "{body}");
@@ -1620,7 +1622,7 @@ mod tests {
             .header("accept", "text/html")
             .body(Body::empty())
             .expect("request");
-        let res = app.oneshot(req).await.expect("send");
+        let res = app.oneshot(authed(req)).await.expect("send");
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(
             res.headers().get("location").and_then(|v| v.to_str().ok()),
@@ -1637,7 +1639,7 @@ mod tests {
             .uri("/api/apps/web/restart")
             .body(Body::empty())
             .expect("request");
-        let res = app.oneshot(req).await.expect("send");
+        let res = app.oneshot(authed(req)).await.expect("send");
         assert_eq!(res.status(), StatusCode::CONFLICT);
         assert!(body_text(res).await.contains("not installed"));
     }
@@ -1652,7 +1654,7 @@ mod tests {
             .uri("/api/apps/web/stop")
             .body(Body::empty())
             .expect("request");
-        let res = app.oneshot(req).await.expect("send");
+        let res = app.oneshot(authed(req)).await.expect("send");
         assert_eq!(res.status(), StatusCode::CONFLICT);
     }
 
@@ -1687,8 +1689,13 @@ mod tests {
         exec.expect_call("systemctl", &["is-active", "kuadrat-web"], out(state));
         exec.expect("systemctl", out(""));
         exec.expect("journalctl", out(""));
-        let state =
-            crate::state::AppState::new(Arc::new(exec), Arc::new(fsys), store.clone(), paths);
+        let state = crate::state::AppState::new(
+            Arc::new(exec),
+            Arc::new(fsys),
+            store.clone(),
+            paths,
+            crate::api::tests::test_token(),
+        );
         (crate::api::router(state), store, dir)
     }
 

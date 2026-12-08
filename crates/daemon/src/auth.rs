@@ -13,10 +13,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
+use axum::extract::{Request, State};
 use axum::http::uri::Authority;
-use axum::http::{header, HeaderMap, Uri};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Json;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+
+use crate::pages::wants_html;
+use crate::state::AppState;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -209,6 +216,42 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
     }
 }
 
+/// The guard on every non-exempt route: Host → credential → token match →
+/// (cookie + non-safe method) same-origin → handler. A failure says nothing
+/// about which check failed.
+pub async fn require(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if !host_allowed(headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let (token, by_cookie) = match credential(headers) {
+        Credential::Bearer(t) => (t, false),
+        Credential::Cookie(t) => (t, true),
+        Credential::None => return unauthorized(headers),
+    };
+    if !st.api_token.matches(&token) {
+        return unauthorized(headers);
+    }
+    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if by_cookie && !safe && !same_origin(headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
+
+/// A browser goes to the sign-in page; anything else gets a bare 401.
+fn unauthorized(headers: &HeaderMap) -> Response {
+    if wants_html(headers) {
+        Redirect::to("/login").into_response()
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +387,181 @@ mod tests {
         let shown = format!("{token:?}");
         assert_eq!(shown, "ApiToken(<redacted>)");
         assert!(!shown.contains("0123456789abcdef"));
+    }
+}
+
+/// The guard, exercised through the real router.
+#[cfg(test)]
+mod router_tests {
+    use crate::api::tests::{
+        body_text, harness_parts, harness_with_journal, harness_with_spec, register, TEST_TOKEN,
+    };
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn request(method: &str, path: &str, headers: &[(&str, String)]) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            builder = builder.header(*name, value);
+        }
+        builder.body(Body::empty()).expect("request")
+    }
+
+    fn host() -> (&'static str, String) {
+        ("host", "127.0.0.1:7457".into())
+    }
+
+    fn bearer(token: &str) -> (&'static str, String) {
+        ("authorization", format!("Bearer {token}"))
+    }
+
+    fn session() -> (&'static str, String) {
+        ("cookie", format!("kuadrat_session={TEST_TOKEN}"))
+    }
+
+    #[tokio::test]
+    async fn no_credential_on_json_is_a_bare_401() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(request("GET", "/api/apps", &[host()]))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(body_text(res).await, r#"{"error":"unauthorized"}"#);
+    }
+
+    #[tokio::test]
+    async fn no_credential_from_a_browser_redirects_to_login() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(request(
+                "GET",
+                "/",
+                &[host(), ("accept", "text/html,application/xhtml+xml".into())],
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+            Some("/login")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_bearer_is_a_401_that_does_not_echo_it() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(request(
+                "GET",
+                "/api/apps",
+                &[host(), bearer("wrong-token-wrong-token-wrong-token")],
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert!(!body_text(res).await.contains("wrong-token"));
+    }
+
+    #[tokio::test]
+    async fn a_bearer_post_is_accepted_even_with_a_cross_site_origin() {
+        let (app, store, _hub, _d) = harness_with_spec();
+        let res = app
+            .oneshot(request(
+                "POST",
+                "/api/apps/web/deploy",
+                &[
+                    host(),
+                    bearer(TEST_TOKEN),
+                    ("origin", "http://evil.example".into()),
+                    ("sec-fetch-site", "cross-site".into()),
+                ],
+            ))
+            .await
+            .expect("send");
+        assert!(res.status().is_success(), "{}", res.status());
+        assert_eq!(store.recent_deploys("web", 10).expect("read").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cross_site_cookie_post_is_refused_and_deploys_nothing() {
+        let (app, store, _hub, _d) = harness_with_spec();
+        let res = app
+            .oneshot(request(
+                "POST",
+                "/api/apps/web/deploy",
+                &[
+                    host(),
+                    session(),
+                    ("sec-fetch-site", "cross-site".into()),
+                    ("origin", "http://evil.example".into()),
+                ],
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(store.recent_deploys("web", 10).expect("read").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_same_origin_cookie_post_is_accepted() {
+        let (app, store, _hub, _d) = harness_with_spec();
+        let res = app
+            .oneshot(request(
+                "POST",
+                "/api/apps/web/deploy",
+                &[
+                    host(),
+                    session(),
+                    ("sec-fetch-site", "same-origin".into()),
+                    ("accept", "text/html".into()),
+                ],
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(store.recent_deploys("web", 10).expect("read").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_host_is_refused_even_with_a_valid_bearer() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(request(
+                "GET",
+                "/api/apps",
+                &[("host", "evil.example".into()), bearer(TEST_TOKEN)],
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(body_text(res).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn assets_need_no_credential() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(request("GET", "/assets/htmx.min.js", &[]))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    /// `EventSource` cannot set headers, so the cookie is its only way in.
+    #[tokio::test]
+    async fn a_cookie_get_opens_the_log_stream() {
+        let (app, store, _hub, _d) = harness_with_journal(vec!["one".into()]);
+        register(&store, "web");
+        let res = app
+            .oneshot(request(
+                "GET",
+                "/api/apps/web/logs/stream",
+                &[host(), session(), ("accept", "text/event-stream".into())],
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::OK);
     }
 }

@@ -11,6 +11,7 @@ use kuadrat_core::store::{AppConfig, Store};
 use kuadrat_core::workloads::paths::Paths;
 use tokio::sync::{Mutex, Semaphore};
 
+use crate::auth::ApiToken;
 use crate::hooks::HookSecret;
 use crate::hub::BroadcastSink;
 
@@ -28,6 +29,8 @@ pub struct AppState {
     pub paths: Paths,
     /// Shared inbound-hook secret. `None` means the hook routes answer 404.
     pub hook_secret: Option<Arc<HookSecret>>,
+    /// The one API token every guarded route requires (`auth::require`).
+    pub api_token: Arc<ApiToken>,
     /// Serializes every operation that can change a registration, mutate a
     /// registered checkout, or reserve a deploy. The deploy itself runs after
     /// this guard is released; its durable in-progress row then prevents a
@@ -48,6 +51,7 @@ impl AppState {
         fsys: Arc<dyn FileSystem>,
         store: Arc<Store>,
         paths: Paths,
+        api_token: Arc<ApiToken>,
     ) -> Self {
         Self {
             exec,
@@ -56,6 +60,7 @@ impl AppState {
             store,
             paths,
             hook_secret: None,
+            api_token,
             trigger_lock: Arc::new(Mutex::new(())),
             deploy_slot: Arc::new(Semaphore::new(1)),
         }

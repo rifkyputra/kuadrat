@@ -522,6 +522,7 @@ mod tests {
             Arc::new(FakeFileSystem::new()),
             store,
             Paths::rooted(dir.path()),
+            crate::api::tests::test_token(),
         );
         (state, exec, dir)
     }
