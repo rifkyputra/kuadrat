@@ -30,8 +30,8 @@ Static binaries for x86_64 and aarch64. Needs Podman 4.4+, systemd (cgroups v2),
 
 > **Status: alpha.** The deploy loop, rollback, secrets, routing, crash recovery, web console,
 > push-to-deploy, scheduled tasks and the MCP surface all work and are covered by ~390 tests.
-> The daemon binds loopback only and has no authentication yet. Reach it over an SSH tunnel or
-> a VPN.
+> The daemon binds loopback only and every non-hook route needs its API token
+> ([Signing in](#signing-in)). Reach it over an SSH tunnel or a VPN.
 
 ## Why
 
@@ -274,8 +274,9 @@ boot, and the natural thing to wire into a `kuadrat-reconcile.service` with
 | `/etc/containers/systemd/kuadrat-<slug>.container` | the generated Quadlet unit | `--root <dir>` |
 | `/var/lib/kuadrat/kuadrat.db` | SQLite: specs, deploy history, stage, locks, events | `--root <dir>` |
 | `/etc/caddy/kuadrat.d/<slug>.caddy` | the Caddy fragment | `--root <dir>` |
+| `/var/lib/kuadrat/api-token` | the daemon's API token (mode 0600, created on first start) | `--root <dir>`, or `KUADRAT_TOKEN_FILE` for clients |
 
-`--root <dir>` relocates all three under one directory — for dry runs and testing without touching
+`--root <dir>` relocates all of them under one directory — for dry runs and testing without touching
 the real host. kuadrat only ever overwrites files it owns: units carry a `# kuadrat-managed: true`
 marker, and a foreign file at a target path is refused, never clobbered.
 
@@ -312,6 +313,29 @@ expand it as a specifier.
 | `reconcile` | roll back deploys left in flight by a crash |
 | `serve [--listen addr]` | run the HTTP daemon: API, web UI, event stream. Loopback only |
 | `mcp [--listen addr]` | speak MCP over stdio for an agent; requires a running daemon |
+
+### Signing in
+
+The daemon creates one API token on first start at `/var/lib/kuadrat/api-token` (root-only,
+mode 0600). Every route except the push-to-deploy hooks, the static assets and the sign-in page
+needs it — including reads, because logs and specs can carry secrets.
+
+- **Browser:** open the console, paste the token into the sign-in page, and it sets an
+  `HttpOnly; SameSite=Strict` session cookie. Get the token on the host with
+  `sudo cat /var/lib/kuadrat/api-token`. Sign out from the sidebar. Form posts from any other
+  origin (including another app on `localhost:<port>`) are refused.
+- **CLI and MCP:** `kuadrat deploy` and `kuadrat mcp` read the token file and send it to curl on
+  stdin, never on argv. Run them as root, or point a non-root client at a readable copy with
+  `KUADRAT_TOKEN_FILE=/path/to/copy`. A missing or stale token is reported as a refusal (the CLI
+  never falls back to a local deploy while a daemon answers), and `kuadrat mcp` reports it once
+  at startup.
+- **Scripts:** `Authorization: Bearer <token>`. Keep it off argv:
+  `printf 'Authorization: Bearer %s\n' "$(sudo cat /var/lib/kuadrat/api-token)" | curl -H @- http://127.0.0.1:7457/api/apps`.
+- **Rotation:** `sudo rm /var/lib/kuadrat/api-token && sudo systemctl restart kuadrat`. This
+  signs out every browser and invalidates every copy.
+
+Requests whose `Host` is not a loopback address or `localhost` (any port, so an SSH tunnel works)
+are refused, which stops DNS-rebinding pages from reading or writing through the daemon.
 
 ### The MCP surface
 
@@ -418,7 +442,8 @@ Podman 4.9.3 / Ubuntu 24.04. Podman 6 removed cgroups v1, CNI, `slirp4netns`, an
 targets the modern stack, so hosts still on cgroups v1 defaults are unsupported.
 
 The daemon binds loopback only (`kuadrat serve --listen 127.0.0.1:7457` by default) — reaching the
-UI from elsewhere is the operator's job via SSH tunnel or VPN.
+UI from elsewhere is the operator's job via SSH tunnel or VPN. Every non-hook route requires the
+API token; see [Signing in](#signing-in).
 
 ## Documentation
 

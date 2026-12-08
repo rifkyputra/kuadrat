@@ -180,8 +180,9 @@ this module and, from H4 onward, rendered in the web UI and served over the API.
 code never writes a secret to a log — the secrets stage reports names only — but it cannot vouch
 for what a deployed application logs.
 
-This is why the daemon binds loopback and ships no authentication: log content is as sensitive as
-the least careful app on the host. Log lines also pass through lossy UTF-8 conversion and may
+This is why the daemon binds loopback and, since 2026-12-08, requires its API token on every
+read as well as every write (`crates/daemon/src/auth.rs`): log content is as sensitive as the
+least careful app on the host. Log lines also pass through lossy UTF-8 conversion and may
 carry ANSI escapes, control characters, and HTML such as `<script>`; escaping belongs at the
 render boundary in the web UI, not in this module, because escaping here would corrupt the JSON
 consumer.
@@ -234,7 +235,16 @@ the repository and nothing updates them automatically: a published security advi
 will not surface here. `assets/PROVENANCE.md` records the upstream URL, version, and SHA-256 of
 each, which is what makes an update auditable — check it when either project publishes a release.
 
-## From H6 — the form routes have no CSRF defence
+## From H6 — the form routes have no CSRF defence (CLOSED, 2026-12-08)
+
+Closed by [`plans/2026-09-22-p1-daemon-auth-and-csrf.md`](plans/2026-09-22-p1-daemon-auth-and-csrf.md),
+in the same change that gave the daemon authentication, as this entry required. Every non-hook
+route sits behind `auth::require`: a loopback/`localhost` `Host` (DNS rebinding), then the API
+token as a bearer header or the `kuadrat_session` cookie, then — for a cookie-authenticated
+non-safe request, and for `POST /login` — `Sec-Fetch-Site: same-origin` or a matching `Origin`.
+`SameSite=Strict` alone was not enough, because cookies ignore ports. The residuals are recorded
+under *From the auth change — what the API token does not cover* below. The original entry
+follows.
 
 `POST /apps` and the browser branch of `POST /api/apps/:name/deploy` are plain HTML forms: no CSRF
 token, no `Origin` or `SameSite` check. They are the first state-changing routes this daemon exposes
@@ -370,7 +380,13 @@ Two things follow, and they are the reason this is written down:
   deliberately long-lived, so shutdown would block on every open follower for up to the full
   30-minute ceiling. Adding it means also giving the followers a shutdown signal to end on.
 
-## From phase 5 — the MCP surface trusts loopback exactly as far as the daemon does
+## From phase 5 — the MCP surface trusts loopback exactly as far as the daemon does (CLOSED, 2026-12-08)
+
+Closed by the same change as the CSRF entry above. `kuadrat mcp` now reads the API token
+(`KUADRAT_TOKEN_FILE`, else `Paths.token_path`) and hands it to curl on stdin (`-H @-`), never on
+argv; its startup probe is authenticated, so a missing token fails once at startup naming the
+file. A local process that cannot read the root-only token file can no longer drive the daemon.
+The original entry follows.
 
 `kuadrat mcp` adds no listener: the client spawns it and owns its pipe, and it talks to the
 daemon over the same unauthenticated loopback HTTP every other client uses. It therefore
@@ -404,3 +420,20 @@ A scheduled task's result lives where systemd puts it: `systemctl list-timers`, 
 service's status, and the journal (readable via `tail_logs` only if the task logs under the
 app's unit, which it does not — it is its own unit). kuadrat's store records deploys, not task
 runs. If task observability matters later, the store's event model is where it would go.
+
+## From the auth change — what the API token does not cover
+
+[`plans/2026-09-22-p1-daemon-auth-and-csrf.md`](plans/2026-09-22-p1-daemon-auth-and-csrf.md)
+closed the CSRF and MCP-loopback entries. What remains, deliberately:
+
+- **One operator, no accounts.** There is one token and one role. Nothing records *who* acted —
+  the deploy timeline says what happened, not which person or agent asked for it.
+- **Local root can read the token.** By design: root already owns the host, the units and the
+  database. The file is mode 0600 in `/var/lib/kuadrat`; a non-root client needs a copy pointed
+  to by `KUADRAT_TOKEN_FILE`, and that copy is the operator's to protect.
+- **Still loopback-only.** `Config::validate` still refuses a non-loopback `--listen`. The token
+  travels in plain HTTP, which is fine over loopback or an SSH tunnel and not otherwise; binding
+  anything wider needs TLS first.
+- **The cookie holds the token itself.** There is no session table, so rotation (`rm` the file,
+  restart) signs out every browser, and a stolen cookie is the token. `HttpOnly` keeps it away
+  from page scripts.

@@ -5,8 +5,13 @@
 #   PATH=$HOME/.cargo/bin:$PATH cargo build --release
 #
 # Exercises `kuadrat serve`: the loopback guard, the three web pages, the SSE
-# stream, `kuadrat deploy`'s daemon handoff and its local fallback, and the
-# webhook. Deploys a real (throwaway) workload and starts a real daemon on
+# stream, `kuadrat deploy`'s daemon handoff and its local fallback, the
+# webhook, and the API token (401 without it, 403 for a foreign Host or a
+# cross-origin cookie POST, and hooks still accepted on their signature).
+#
+# NOTE: this uses the default (unrooted) paths, so it shares /var/lib/kuadrat —
+# including the API token file — with any kuadrat daemon already installed on
+# this host. Run it on a host whose real daemon you can disturb. Deploys a real (throwaway) workload and starts a real daemon on
 # this host — that is the point, and why this is not run automatically.
 
 set -uo pipefail
@@ -24,6 +29,15 @@ WORK=$(mktemp -d)
 HOOKDIR=$(mktemp -d)
 HOOKPORT=17458
 HOOKLOG="$HOOKDIR/received.log"
+# Unrooted, so the daemon's token lives at the default Paths.token_path.
+TOKEN_FILE=/var/lib/kuadrat/api-token
+TOKEN=""
+# A throwaway inbound-hook secret for the signed-hook check. Test-only.
+HOOK_SECRET="acceptance-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+
+# curl with the API token. The header goes in on stdin (`-H @-`) from the
+# shell's builtin printf, so the token never appears on any process's argv.
+acurl() { printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -H @- "$@"; }
 
 DAEMON_PID=""
 HOOK_PID=""
@@ -128,13 +142,15 @@ kill -0 "$HOOK_PID" >/dev/null 2>&1 || { echo "FATAL: the throwaway webhook rece
 
 # --------------------------------------------------------------------------
 echo "== 2: the daemon starts on loopback and GET / answers 200"
-KUADRAT_WEBHOOK_URL="http://127.0.0.1:${HOOKPORT}/hook" "$BIN" serve --listen "$LISTEN" &
+KUADRAT_HOOK_SECRET="$HOOK_SECRET" KUADRAT_WEBHOOK_URL="http://127.0.0.1:${HOOKPORT}/hook" \
+  "$BIN" serve --listen "$LISTEN" &
 DAEMON_PID=$!
 
 deadline=$((SECONDS + 20))
 up=""
 until [ "$SECONDS" -ge "$deadline" ]; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' "http://${LISTEN}/" 2>/dev/null)
+  [ -z "$TOKEN" ] && [ -r "$TOKEN_FILE" ] && TOKEN=$(tr -d '[:space:]' < "$TOKEN_FILE")
+  code=$(acurl -s -o /dev/null -w '%{http_code}' "http://${LISTEN}/" 2>/dev/null)
   [ "$code" = "200" ] && { up=1; break; }
   kill -0 "$DAEMON_PID" >/dev/null 2>&1 || break
   sleep 0.5
@@ -148,7 +164,7 @@ fi
 
 # --------------------------------------------------------------------------
 echo "== 3: POST /apps registers an app and redirects"
-REG=$(curl -s -D - -o /dev/null -X POST \
+REG=$(acurl -s -D - -o /dev/null -X POST \
   --data-urlencode "name=$APP" \
   --data-urlencode "repo_path=$WORK/$APP" \
   "http://${LISTEN}/apps")
@@ -157,7 +173,7 @@ echo "$REG" | grep -qi "location:.*$APP" && ok "the redirect points at the app's
 
 # --------------------------------------------------------------------------
 echo "== 4: a deploy over the socket reaches Done, streaming six stages"
-DEPLOY_RESP=$(curl -s -X POST -H 'Accept: application/json' "http://${LISTEN}/api/apps/$APP/deploy")
+DEPLOY_RESP=$(acurl -s -X POST -H 'Accept: application/json' "http://${LISTEN}/api/apps/$APP/deploy")
 echo "$DEPLOY_RESP"
 DEPLOY_ID=$(echo "$DEPLOY_RESP" | grep -oE '"deploy_id":[0-9]+' | grep -oE '[0-9]+')
 if [ -z "$DEPLOY_ID" ]; then
@@ -165,7 +181,7 @@ if [ -z "$DEPLOY_ID" ]; then
   exit 1
 fi
 
-SSE=$(curl -sN --max-time 180 "http://${LISTEN}/api/deploys/${DEPLOY_ID}/events")
+SSE=$(acurl -sN --max-time 180 "http://${LISTEN}/api/deploys/${DEPLOY_ID}/events")
 echo "$SSE" | grep -q '"status":"done"' && ok "deploy $DEPLOY_ID over the socket reached Done" || bad "deploy $DEPLOY_ID did not reach Done: $SSE"
 
 missing=""
@@ -193,10 +209,10 @@ fi
 
 # --------------------------------------------------------------------------
 echo "== 5: /app/:name and /deploy/:id render"
-APP_CODE=$(curl -s -o "$WORK/app.html" -w '%{http_code}' "http://${LISTEN}/app/$APP")
+APP_CODE=$(acurl -s -o "$WORK/app.html" -w '%{http_code}' "http://${LISTEN}/app/$APP")
 [ "$APP_CODE" = "200" ] && grep -q "$APP" "$WORK/app.html" && ok "/app/$APP rendered" || bad "/app/$APP did not render (http $APP_CODE)"
 
-DEPLOY_CODE=$(curl -s -o "$WORK/deploy.html" -w '%{http_code}' "http://${LISTEN}/deploy/${DEPLOY_ID}")
+DEPLOY_CODE=$(acurl -s -o "$WORK/deploy.html" -w '%{http_code}' "http://${LISTEN}/deploy/${DEPLOY_ID}")
 [ "$DEPLOY_CODE" = "200" ] && grep -q "Deploy ${DEPLOY_ID}" "$WORK/deploy.html" && ok "/deploy/${DEPLOY_ID} rendered" || bad "/deploy/${DEPLOY_ID} did not render (http $DEPLOY_CODE)"
 
 # --------------------------------------------------------------------------
@@ -220,7 +236,32 @@ echo "$OUT7" | grep -q "queued as deploy" && echo "$OUT7" | grep -q "http://${LI
 # Let the handed-off deploy settle before the daemon goes away, so it is not
 # left in progress when the process is killed below.
 ID7=$(echo "$OUT7" | grep -oE 'queued as deploy [0-9]+' | grep -oE '[0-9]+')
-[ -n "$ID7" ] && curl -sN --max-time 180 "http://${LISTEN}/api/deploys/${ID7}/events" >/dev/null 2>&1
+[ -n "$ID7" ] && acurl -sN --max-time 180 "http://${LISTEN}/api/deploys/${ID7}/events" >/dev/null 2>&1
+
+# --------------------------------------------------------------------------
+echo "== 10: the API token guards every non-hook route"
+CODE=$(curl -s -o "$WORK/noauth.json" -w '%{http_code}' "http://${LISTEN}/api/apps")
+[ "$CODE" = "401" ] && ok "no token: 401" || bad "no token answered $CODE"
+grep -q '"unauthorized"' "$WORK/noauth.json" && ! grep -q "$TOKEN" "$WORK/noauth.json" \
+  && ok "the 401 body is generic" || bad "unexpected 401 body: $(cat "$WORK/noauth.json")"
+
+CODE=$(acurl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "http://${LISTEN}/api/apps")
+[ "$CODE" = "403" ] && ok "a foreign Host with a valid token: 403" || bad "a foreign Host answered $CODE"
+
+# Cookie and Origin both on stdin: the token stays off argv here too.
+CODE=$(printf 'Cookie: kuadrat_session=%s\nOrigin: http://evil.example\nAccept: application/json\n' "$TOKEN" \
+  | curl -s -o /dev/null -w '%{http_code}' -H @- -X POST "http://${LISTEN}/api/apps/$APP/deploy")
+[ "$CODE" = "403" ] && ok "a cookie POST with a cross-site Origin: 403" || bad "a cross-site cookie POST answered $CODE"
+
+HOOK_BODY='{"ref":"refs/tags/acceptance","after":"1111111111111111111111111111111111111111"}'
+HOOK_SIG=$(HOOK_SECRET="$HOOK_SECRET" HOOK_BODY="$HOOK_BODY" python3 -c \
+  'import hashlib,hmac,os; print(hmac.new(os.environ["HOOK_SECRET"].encode(), os.environ["HOOK_BODY"].encode(), hashlib.sha256).hexdigest())')
+HOOK_RESP=$(curl -s -w '\n%{http_code}' -X POST -H 'Host: deploy.example.com' \
+  -H "X-Hub-Signature-256: sha256=${HOOK_SIG}" --data-binary "$HOOK_BODY" \
+  "http://${LISTEN}/hooks/github/$APP")
+echo "$HOOK_RESP" | tail -n1 | grep -q '^200$' && echo "$HOOK_RESP" | grep -q '"ignored"' \
+  && ok "a signed hook with a public Host and no token was accepted" \
+  || bad "the signed hook was not accepted: $HOOK_RESP"
 
 # --------------------------------------------------------------------------
 echo "== 8: kuadrat deploy runs in-process once the daemon is stopped"

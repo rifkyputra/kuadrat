@@ -8,6 +8,10 @@ ExecStart=/usr/local/bin/kuadrat serve --listen 127.0.0.1:7457
 Restart=on-failure
 RestartSec=2
 
+# The API token lives in /var/lib/kuadrat/api-token (created on first start,
+# mode 0600). It must stay root-only: whoever reads it can deploy, stop and
+# read the logs of every app. Rotate with `rm` + `systemctl restart kuadrat`.
+
 # Optional: send terminal deploy outcomes and stage failures to a webhook.
 # Set KUADRAT_WEBHOOK_URL_FILE, not KUADRAT_WEBHOOK_URL, and give it a file
 # via EnvironmentFile= rather than an Environment= line — a webhook URL
