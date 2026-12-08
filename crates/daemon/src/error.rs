@@ -26,6 +26,12 @@ impl ApiError {
     pub fn internal(msg: impl std::fmt::Display) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, msg)
     }
+    pub(crate) fn status(&self) -> StatusCode {
+        self.0
+    }
+    pub(crate) fn message(&self) -> &str {
+        &self.1
+    }
     pub(crate) fn is_conflict(&self) -> bool {
         self.0 == StatusCode::CONFLICT
     }

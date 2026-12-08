@@ -5,12 +5,18 @@
 //! which kuadrat cannot vouch for — `known-gaps.md` records it as "whatever
 //! the application wrote to its stdout and stderr". `maud::PreEscaped` does
 //! not appear in this module, and should not.
+//!
+//! Layout (phase 8, `docs/design/2026-12-08-phase-8-friendlier-console.md`):
+//! a Coolify-style console — a sidebar shell, app cards on the dashboard, a
+//! dedicated "New app" page, and a deploy page with a stage stepper.
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use kuadrat_core::deploy::DeployStatus;
-use kuadrat_core::events::StoredEvent;
+use kuadrat_core::events::{EventKind, StoredEvent};
 use kuadrat_core::logs::{follow, tail};
 use kuadrat_core::store::DeployRow;
 use kuadrat_core::workloads::query::status;
@@ -58,66 +64,209 @@ pub(crate) fn wants_html(headers: &HeaderMap) -> bool {
         .is_some_and(|a| a.contains("text/html"))
 }
 
+fn app_href(name: &str) -> String {
+    format!("/app/{}", path_segment(name))
+}
+
 /// A workload state as a pill — dot + word, never color alone. Derived from
 /// the label text in one place so the app list and the app detail page, which
 /// both show a `WorkloadState` label, cannot pick different colours for the
 /// same word. (`pill`, not `badge`: "badge" contains the adblock-bait
 /// substring "ad".)
 fn status_pill(label: &str) -> Markup {
-    let class = match label {
-        "Running" => "pill pill-ok",
-        "Failed" => "pill pill-err",
-        "Stopped" | "Not installed" => "pill pill-off",
-        _ => "pill",
-    };
-    html! { span class=(class) { (label) } }
+    html! { span class={ "pill" (status_tone(label)) } { (label) } }
 }
 
-/// A deploy's status as a pill, from the store's own status strings.
+/// The tone suffix a workload state's pill and dot share.
+fn status_tone(label: &str) -> &'static str {
+    match label {
+        "Running" => " pill-ok",
+        "Failed" => " pill-err",
+        "Stopped" | "Not installed" => " pill-off",
+        _ => "",
+    }
+}
+
+/// A deploy's status as a pill, from the store's own status strings, worded
+/// for a person (`rolled_back` → "rolled back").
 fn deploy_status_pill(status: &str) -> Markup {
     let class = match status {
         "done" => "pill pill-ok",
         "failed" => "pill pill-err",
         "rolled_back" => "pill pill-warn",
+        "in_progress" => "pill pill-run",
         _ => "pill",
     };
-    html! { span class=(class) { (status) } }
+    html! { span class=(class) { (status.replace('_', " ")) } }
 }
 
 /// Deploys shown on an app's page. Fixed by the design document rather than
 /// left to taste, so the page and anyone reading the spec agree.
 const RECENT_DEPLOYS: usize = 10;
 
+/// Deploys on the fleet-wide Deployments page, newest first across all apps.
+const FLEET_DEPLOYS: usize = 50;
+
 /// Log lines tailed on an app's page — the same default the JSON logs endpoint
 /// uses, so the page and the API mean the same thing by "the recent log".
 const LOG_LINES: usize = 100;
 
-/// The shell every page shares.
-fn layout(title: &str, body: Markup) -> Markup {
+/// The deploy loop's stages, in the order the state machine runs them — the
+/// deploy page's stepper draws one step per entry.
+const STAGES: [&str; 6] = [
+    "detect",
+    "build",
+    "secrets",
+    "apply",
+    "route",
+    "healthcheck",
+];
+
+// ------------------------------------------------------------------ time
+
+/// Seconds since the epoch for a store timestamp (`datetime('now')`, UTC,
+/// `YYYY-MM-DD HH:MM:SS`). Days-from-civil after Howard Hinnant — a dozen
+/// lines instead of a date crate.
+fn epoch_secs(at: &str) -> Option<i64> {
+    let (d, t) = at.trim().split_once([' ', 'T'])?;
+    let mut dp = d.split('-').map(str::parse::<i64>);
+    let (y, m, day) = (dp.next()?.ok()?, dp.next()?.ok()?, dp.next()?.ok()?);
+    let mut tp = t.trim_end_matches('Z').split(':').map(str::parse::<i64>);
+    let (h, mi, s) = (tp.next()?.ok()?, tp.next()?.ok()?, tp.next()?.ok()?);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + h * 3600 + mi * 60 + s)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A short span: `42s`, `3m 12s`, `2h 5m`, `4d`.
+fn span(secs: i64) -> String {
+    let s = secs.max(0);
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m {}s", s / 60, s % 60),
+        3600..=86_399 => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+        _ => format!("{}d", s / 86_400),
+    }
+}
+
+/// "5m ago", with the exact UTC timestamp as the tooltip.
+fn ago(at: &str) -> Markup {
+    let text = match epoch_secs(at) {
+        Some(t) if now_secs() - t < 10 => "just now".to_string(),
+        Some(t) => format!("{} ago", span(now_secs() - t)),
+        None => at.to_string(),
+    };
+    html! { time datetime=(at) title={ (at) " UTC" } { (text) } }
+}
+
+/// When a deploy started and how long it ran (or has been running), from the
+/// timestamps of its own events — `DeployRow` carries none.
+struct Timing {
+    started: Option<String>,
+    secs: Option<i64>,
+}
+
+fn timing(events: &[StoredEvent], live: bool) -> Timing {
+    let first = events.first().and_then(|e| epoch_secs(&e.at));
+    let end = if live {
+        Some(now_secs())
+    } else {
+        events.last().and_then(|e| epoch_secs(&e.at))
+    };
+    Timing {
+        started: events.first().map(|e| e.at.clone()),
+        secs: first.zip(end).map(|(a, b)| b - a),
+    }
+}
+
+fn deploy_timing(st: &AppState, row: &DeployRow) -> Timing {
+    let events = st.store.events_for(row.id).unwrap_or_default();
+    timing(&events, row.status == DeployStatus::InProgress)
+}
+
+// ----------------------------------------------------------------- shell
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Nav {
+    Apps,
+    Deploys,
+    New,
+    None,
+}
+
+/// The square favicon, inline — kuadrat means "squared".
+const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='12' rx='2' fill='%237c3aed'/%3E%3C/svg%3E";
+
+/// The shell every page shares: a Coolify-style sidebar and a content column.
+fn layout(title: &str, nav: Nav, body: Markup) -> Markup {
+    let item = |href: &str, label: &str, me: Nav| {
+        html! {
+            a class=(if nav == me { "nav-item is-active" } else { "nav-item" }) href=(href)
+              aria-current=[(nav == me).then_some("page")] { (label) }
+        }
+    };
     html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "kuadrat — " (title) }
+                title { (title) " · kuadrat" }
+                link rel="icon" href=(FAVICON);
                 link rel="stylesheet" href="/assets/kuadrat.css";
                 script src="/assets/htmx.min.js" {}
                 script src="/assets/sse.min.js" {}
             }
             body {
                 a class="skip-link" href="#content" { "Skip to content" }
-                header class="topbar" {
-                    a class="home" href="/" { span class="mark" {} "kuadrat" }
-                    span class="version" { "v" (env!("CARGO_PKG_VERSION")) }
+                div class="shell" {
+                    aside class="sidebar" {
+                        a class="home" href="/" { span class="mark" {} "kuadrat" }
+                        nav class="nav" aria-label="Main" {
+                            (item("/", "Dashboard", Nav::Apps))
+                            (item("/deploys", "Deployments", Nav::Deploys))
+                            (item("/new", "New app", Nav::New))
+                        }
+                        div class="sidebar-foot" {
+                            span { "v" (env!("CARGO_PKG_VERSION")) }
+                            span { "loopback · single host" }
+                        }
+                    }
+                    main id="content" { (body) }
                 }
-                main id="content" { (body) }
             }
         }
     }
 }
 
-/// The app list at `GET /`.
+/// `Apps / web / Deploy #12` — every page but the dashboard says where it is.
+fn crumbs(parts: &[(&str, Option<String>)]) -> Markup {
+    html! {
+        nav class="crumbs" aria-label="Breadcrumb" {
+            @for (i, (label, href)) in parts.iter().enumerate() {
+                @if i > 0 { span class="crumb-sep" aria-hidden="true" { "/" } }
+                @if let Some(href) = href {
+                    a href=(href) { (label) }
+                } @else {
+                    span aria-current="page" { (label) }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- dashboard
+
+/// The dashboard at `GET /`: a stat strip and one card per app.
 ///
 /// A store read that fails renders an empty list rather than a 500: this page
 /// is where an operator goes when something is wrong, and failing closed here
@@ -125,90 +274,178 @@ fn layout(title: &str, body: Markup) -> Markup {
 /// rendering thin with what little is known.
 pub async fn index(State(st): State<AppState>) -> Markup {
     let configs = st.store.list_app_configs().unwrap_or_default();
+    let busy = st.store.in_progress_deploys().unwrap_or_default();
 
-    let empty = configs.is_empty();
+    let mut cards = Vec::with_capacity(configs.len());
+    for config in configs {
+        let last = st
+            .store
+            .recent_deploys(&config.name, 1)
+            .ok()
+            .and_then(|mut v| v.pop());
+        let last_at = last.as_ref().and_then(|d| deploy_timing(&st, d).started);
+        cards.push((summarise(&st, config).await, last, last_at));
+    }
+    let count = |label: &str| cards.iter().filter(|(s, ..)| s.status == label).count();
+    let (running, failed) = (count("Running"), count("Failed"));
+
     let body = html! {
-        h1 { "Apps" }
-        @if empty {
+        div class="page-bar" {
+            div {
+                h1 { "Apps" }
+                p class="subtle" { "Everything this host runs, straight from systemd." }
+            }
+            div class="actions" {
+                a class="button" href="/new" { "+ New app" }
+            }
+        }
+
+        @if cards.is_empty() {
             div class="empty" {
                 span class="mark" {}
                 p class="lede" { "No apps yet" }
-                p { "Register a repo below, then deploy it with "
-                    code { "kuadrat deploy <app> <path>" } "." }
+                p { "Three steps from a git checkout to a running service:" }
+                ol class="steps" {
+                    li { "Put a " code { "Containerfile" } " and a " code { "kuadrat.json" }
+                         " in a repo that is already on this host." }
+                    li { a href="/new" { "Register it" } " — a name, its path, and optionally a domain." }
+                    li { "Press " strong { "Deploy" } ". Build, routing and TLS are handled for you." }
+                }
+                a class="button" href="/new" { "+ New app" }
             }
         } @else {
-            table id="apps" {
-                thead {
-                    tr {
-                        th { "Name" }
-                        th class="col-repo" { "Repo" }
-                        th { "Route" }
-                        th { "Status" }
-                    }
+            div class="stats" {
+                div class="stat" { span class="stat-label" { "Apps" } span class="stat-value" { (cards.len()) } }
+                div class="stat" { span class="stat-label" { "Running" } span class=(if running > 0 { "stat-value tone-ok" } else { "stat-value" }) { (running) } }
+                div class="stat" {
+                    span class="stat-label" { "Failed" }
+                    span class=(if failed > 0 { "stat-value tone-err" } else { "stat-value" }) { (failed) }
                 }
-                tbody {
-                    @for config in configs {
-                        @let summary = summarise(&st, config).await;
-                        tr {
-                            td { a class="mono" href={ "/app/" (path_segment(&summary.name)) } { (summary.name) } }
-                            td class="col-repo mono muted" { (summary.repo_path) }
-                            td {
-                                @if let Some(route) = &summary.route {
-                                    span class="chip" { (route.domain) }
-                                } @else {
-                                    span class="muted" { "—" }
-                                }
+                div class="stat" {
+                    span class="stat-label" { "Deploying" }
+                    span class=(if busy.is_empty() { "stat-value" } else { "stat-value tone-run" }) { (busy.len()) }
+                }
+            }
+            div id="apps" class="cards" {
+                @for (summary, last, last_at) in &cards {
+                    article class="card app-card" {
+                        div class="card-top" {
+                            span class={ "dot" (status_tone(&summary.status)) } aria-hidden="true" {}
+                            a class="card-title stretched" href=(app_href(&summary.name)) { (summary.name) }
+                            (status_pill(&summary.status))
+                        }
+                        p class="mono muted ellipsis" title=(summary.repo_path) { (summary.repo_path) }
+                        div class="card-foot" {
+                            @if let Some(route) = &summary.route {
+                                a class="chip lift" href={ "https://" (route.domain) } target="_blank" rel="noopener" { (route.domain) " ↗" }
+                            } @else {
+                                span class="chip muted" { "no domain" }
                             }
-                            td { (status_pill(&summary.status)) }
+                            @if let Some(d) = last {
+                                span class="card-last" {
+                                    (deploy_status_pill(d.status.as_str()))
+                                    @if let Some(at) = last_at { " " (ago(at)) }
+                                }
+                            } @else {
+                                span class="card-last muted" { "never deployed" }
+                            }
                         }
                     }
                 }
             }
         }
-
-        details id="register-panel" class="panel" open[empty] {
-            summary { "Register an app" }
-            div class="panel-body" {
-                (registration_form(None))
-            }
-        }
     };
 
-    layout("apps", body)
+    layout("Apps", Nav::Apps, body)
 }
 
-/// The registration form itself, plain fields and a submit button — shared by
-/// the app list, where it renders clean, and by a rejected submission, which
-/// re-renders it with `error` filled in so the operator sees why on the page
-/// they were already looking at, not as a bare status code.
-fn registration_form(error: Option<&str>) -> Markup {
-    html! {
-        @if let Some(reason) = error {
-            p id="register-error" { (reason) }
-        }
-        form method="post" action="/apps" {
-            div {
-                label for="register-name" { "Name" }
-                input id="register-name" type="text" name="name" required;
-            }
-            div {
-                label for="register-repo-path" { "Repo path" }
-                input id="register-repo-path" type="text" name="repo_path" required;
-            }
-            button type="submit" { "Register" }
-        }
-    }
+// --------------------------------------------------------------- new app
+
+/// What the New app form posts — flat fields, because an HTML form cannot
+/// nest a `route` object. Every field defaults so a half-filled form comes
+/// back with a sentence, not a 422.
+#[derive(Deserialize, Default)]
+pub(crate) struct RegisterForm {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub repo_path: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub port: String,
 }
 
-/// `POST /apps`'s error page: the registration form, re-rendered with the
-/// rejection reason, wrapped in the shared layout.
-pub(crate) fn registration_page(error: Option<&str>) -> Markup {
+/// `GET /new`: the New app page.
+pub(crate) async fn new_app() -> Markup {
+    registration_page(None, &RegisterForm::default())
+}
+
+/// The New app page, clean or re-rendered after a rejected submission with
+/// the reason on top and what the operator typed still in the fields.
+pub(crate) fn registration_page(error: Option<&str>, form: &RegisterForm) -> Markup {
     let body = html! {
-        h1 { "Register an app" }
-        (registration_form(error))
+        (crumbs(&[("Apps", Some("/".into())), ("New app", None)]))
+        div class="page-bar" {
+            div {
+                h1 { "Register an app" }
+                p class="subtle" { "Point kuadrat at a checkout on this host. Nothing is built until you deploy." }
+            }
+        }
+        div class="split" {
+            section class="card" {
+                @if let Some(reason) = error {
+                    div id="register-error" class="notice notice-err" role="alert" { (reason) }
+                }
+                form method="post" action="/apps" class="form" {
+                    div class="field" {
+                        label for="register-name" { "Name" }
+                        input id="register-name" type="text" name="name" required
+                              placeholder="my-api" value=(form.name) autocomplete="off";
+                        p class="hint" { "Used for the systemd unit, the image tag and the URL here." }
+                    }
+                    div class="field" {
+                        label for="register-repo-path" { "Repo path" }
+                        input id="register-repo-path" type="text" name="repo_path" required
+                              placeholder="/srv/my-api" value=(form.repo_path) autocomplete="off";
+                        p class="hint" { "Absolute path to the git checkout on this host. kuadrat never clones." }
+                    }
+                    fieldset class="field-row" {
+                        legend { "Domain " span class="muted" { "(optional)" } }
+                        div class="field grow" {
+                            label for="register-domain" { "Domain" }
+                            input id="register-domain" type="text" name="domain"
+                                  placeholder="api.example.com" value=(form.domain) autocomplete="off";
+                        }
+                        div class="field narrow" {
+                            label for="register-port" { "Container port" }
+                            input id="register-port" type="text" name="port" inputmode="numeric"
+                                  placeholder="8080" value=(form.port) autocomplete="off";
+                        }
+                        p class="hint" { "Caddy routes the domain to this port with automatic TLS. A routed app needs a "
+                            code { "health_cmd" } " in its kuadrat.json." }
+                    }
+                    div class="form-actions" {
+                        a class="button button-ghost" href="/" { "Cancel" }
+                        button type="submit" { "Register" }
+                    }
+                }
+            }
+            aside class="card card-quiet" {
+                h3 { "What the repo needs" }
+                ul class="checks" {
+                    li { code { "Containerfile" } " — how to build the image" }
+                    li { code { "kuadrat.json" } " — memory, health check, restart policy, secrets" }
+                }
+                h3 { "After registering" }
+                p { "Deploy from the app page, or push to deploy with a signed GitHub/GitLab webhook." }
+            }
+        }
     };
-    layout("register", body)
+    layout("New app", Nav::New, body)
 }
+
+// ------------------------------------------------------------ app detail
 
 /// The Follow control's own state, carried in the URL rather than in any
 /// client-side behaviour so the operator's choice survives a reload and can
@@ -220,8 +457,9 @@ pub(crate) struct FollowQuery {
     follow: Option<String>,
 }
 
-/// An app's detail page at `GET /app/:name`: status, route, image, its
-/// `RECENT_DEPLOYS` most recent deploys, and a `LOG_LINES`-line log tail.
+/// An app's detail page at `GET /app/:name`: status, configuration, its
+/// `RECENT_DEPLOYS` most recent deploys, a `LOG_LINES`-line log tail and the
+/// push-to-deploy hook addresses, under one section nav.
 ///
 /// A registration that genuinely does not exist and one this handler failed
 /// to read are kept apart on purpose: they send the operator in different
@@ -231,11 +469,7 @@ pub(crate) struct FollowQuery {
 /// mean "nothing to click into right now" and here they do not.
 ///
 /// Follow is a control the operator presses, not behaviour on load — the
-/// page renders no `sse-connect` unless `?follow` is present in the URL. That
-/// choice is what `q.follow` gates: present, the page renders the
-/// sse-connected `<ul>` this handler's own `app_log_stream` feeds; absent,
-/// it renders the same bounded tail `logs::tail` always produced, plus a link
-/// that adds the query parameter.
+/// page renders no `sse-connect` unless `?follow` is present in the URL.
 ///
 /// Follow mode runs the same `tail` pre-flight the static path runs, and for
 /// the same reason: an unreadable journal must render `#log-error`, never an
@@ -274,93 +508,120 @@ pub(crate) async fn app_detail(
         .store
         .recent_deploys(&name, RECENT_DEPLOYS)
         .unwrap_or_default();
+    let timings: Vec<Timing> = deploys.iter().map(|d| deploy_timing(&st, d)).collect();
+    let busy = deploys
+        .iter()
+        .find(|d| d.status == DeployStatus::InProgress);
 
     let following = q.follow.is_some();
+    let href = app_href(&config.name);
 
-    // The interesting part, in both branches: one unreadable journal renders
-    // a note, not a blank page. This is the one failure mode this handler
-    // must not let escape as a 500 or an empty body — following mode runs
-    // the same `tail` pre-flight the static mode always ran, so a journal
-    // that cannot be read fails visibly here instead of silently once
-    // `app_log_stream`'s own copy of this check runs behind an `EventSource`
-    // that only retries.
-    let log_section = if following {
-        match tail(&*st.exec, &name, LOG_LINES).await {
-            Ok(_) => html! {
-                ul class="log-tail"
-                    hx-ext="sse"
-                    sse-connect={ "/app/" (path_segment(&config.name)) "/logs/stream" }
-                    sse-swap="message"
-                    hx-swap="beforeend"
-                {}
-            },
-            Err(e) => log_read_error(&e),
-        }
-    } else {
-        match tail(&*st.exec, &name, LOG_LINES).await {
-            Ok(lines) if lines.is_empty() => html! {
-                p id="log-empty" { "No output yet." }
-            },
-            Ok(lines) => html! {
-                pre id="log-tail" { (lines.join("\n")) }
-            },
-            Err(e) => log_read_error(&e),
-        }
+    let log_section = match tail(&*st.exec, &name, LOG_LINES).await {
+        Err(e) => log_read_error(&e),
+        Ok(_) if following => html! {
+            ul class="log-tail"
+                hx-ext="sse"
+                sse-connect={ (href) "/logs/stream" }
+                sse-swap="message"
+                hx-swap="beforeend"
+            {}
+        },
+        Ok(lines) if lines.is_empty() => html! {
+            p id="log-empty" { "No output yet." }
+        },
+        Ok(lines) => html! {
+            pre id="log-tail" { (lines.join("\n")) }
+        },
     };
 
     let body = html! {
+        (crumbs(&[("Apps", Some("/".into())), (config.name.as_str(), None)]))
         div class="page-bar" {
-            h1 { (config.name) }
-            (status_pill(status_label))
-            form id="redeploy" method="post" action={ "/api/apps/" (path_segment(&config.name)) "/deploy" } {
-                button type="submit" { "Redeploy" }
+            div class="title-row" {
+                h1 { (config.name) }
+                (status_pill(status_label))
             }
-        }
-        dl id="app-facts" class="facts" {
-            dt { "Repo" }
-            dd { (config.repo_path) }
-            dt { "Route" }
-            dd {
+            div class="actions" {
                 @if let Some(route) = &config.route {
-                    (route.domain) ":" (route.port)
-                } @else {
-                    span class="muted" { "—" }
+                    a class="button button-ghost" href={ "https://" (route.domain) } target="_blank" rel="noopener" { "Open ↗" }
                 }
-            }
-            dt { "Image" }
-            dd {
-                @if let Some(image) = &image {
-                    (image)
-                } @else {
-                    span class="muted" { "—" }
+                @if let Some(d) = busy {
+                    a class="button button-ghost" href={ "/deploy/" (d.id) } { "Deploying… view" }
+                }
+                form id="redeploy" method="post" action={ "/api/apps/" (path_segment(&config.name)) "/deploy" } {
+                    button type="submit" disabled[busy.is_some()] {
+                        @if deploys.is_empty() { "Deploy" } @else { "Redeploy" }
+                    }
                 }
             }
         }
 
-        h2 { "Recent deploys" }
-        @if deploys.is_empty() {
-            p class="muted" { "No deploys yet." }
-        } @else {
-            table id="deploy-history" {
-                thead {
-                    tr {
-                        th { "Deploy" }
-                        th { "Stage" }
-                        th { "Status" }
-                        th { "Detail" }
+        nav class="tabs" aria-label="Sections" {
+            a href="#overview" { "Overview" }
+            a href="#deployments" { "Deployments" }
+            a href="#logs" { "Logs" }
+            a href="#webhooks" { "Webhooks" }
+        }
+
+        section id="overview" class="card" {
+            h2 { "Configuration" }
+            dl id="app-facts" class="facts" {
+                dt { "Repo" }
+                dd { (config.repo_path) }
+                dt { "Route" }
+                dd {
+                    @if let Some(route) = &config.route {
+                        a href={ "https://" (route.domain) } target="_blank" rel="noopener" { (route.domain) }
+                        span class="muted" { " → container port " (route.port) }
+                    } @else {
+                        span class="muted" { "— not exposed (no domain)" }
                     }
                 }
-                tbody {
-                    @for d in &deploys {
-                        tr {
-                            td { a class="mono" href={ "/deploy/" (d.id) } { (d.id) } }
-                            td { (d.stage.as_str()) }
-                            td { (deploy_status_pill(d.status.as_str())) }
-                            td {
-                                @if let Some(detail) = &d.detail {
-                                    span class="muted" { (detail) }
-                                } @else {
-                                    span class="muted" { "—" }
+                dt { "Image" }
+                dd {
+                    @if let Some(image) = &image {
+                        (image)
+                    } @else {
+                        span class="muted" { "— built on first deploy" }
+                    }
+                }
+                dt { "Unit" }
+                dd { (kuadrat_core::workloads::paths::unit_name(&config.name)) ".service" }
+            }
+        }
+
+        section id="deployments" class="card" {
+            h2 { "Recent deploys" }
+            @if deploys.is_empty() {
+                p class="muted" { "No deploys yet. Press " strong { "Deploy" } " to run the first one." }
+            } @else {
+                div class="table-wrap" {
+                    table id="deploy-history" {
+                        thead {
+                            tr {
+                                th { "Deploy" }
+                                th { "Status" }
+                                th { "Stage" }
+                                th { "Started" }
+                                th { "Duration" }
+                                th { "Detail" }
+                            }
+                        }
+                        tbody {
+                            @for (d, t) in deploys.iter().zip(&timings) {
+                                tr {
+                                    td { a class="mono" href={ "/deploy/" (d.id) } { "#" (d.id) } }
+                                    td { (deploy_status_pill(d.status.as_str())) }
+                                    td class="mono" { (d.stage.as_str()) }
+                                    td class="nowrap" { @if let Some(at) = &t.started { (ago(at)) } @else { span class="muted" { "—" } } }
+                                    td class="mono nowrap" { @if let Some(s) = t.secs { (span(s)) } @else { span class="muted" { "—" } } }
+                                    td class="detail-cell" {
+                                        @if let Some(detail) = &d.detail {
+                                            span class="muted" title=(detail) { (detail) }
+                                        } @else {
+                                            span class="muted" { "—" }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -369,22 +630,45 @@ pub(crate) async fn app_detail(
             }
         }
 
-        h2 { "Log" }
-        div class="console" {
-            div class="console-top" {
-                @if following {
-                    span { "journal — following" }
-                    a class="log-follow" href={ "/app/" (path_segment(&config.name)) } { "Stop following" }
-                } @else {
-                    span { "journal — last " (LOG_LINES) " lines" }
-                    a class="log-follow" href={ "/app/" (path_segment(&config.name)) "?follow=1" } { "Follow" }
+        section id="logs" {
+            h2 { "Logs" }
+            div class="console" {
+                div class="console-top" {
+                    @if following {
+                        span class="pill pill-run" { "live" }
+                        span { "journal — following" }
+                        a class="log-follow" href={ (href) "#logs" } { "Stop following" }
+                    } @else {
+                        span { "journal — last " (LOG_LINES) " lines" }
+                        a class="log-follow" href={ (href) "?follow=1#logs" } { "Follow" }
+                    }
+                }
+                div class="console-body" { (log_section) }
+            }
+        }
+
+        section id="webhooks" class="card" {
+            h2 { "Push to deploy" }
+            p class="subtle" { "Point a repository webhook at one of these paths (through whatever proxy exposes this daemon). A push resets the checkout to the pushed commit and deploys it." }
+            dl class="facts" {
+                dt { "GitHub" }
+                dd { "/hooks/github/" (path_segment(&config.name)) }
+                dt { "GitLab" }
+                dd { "/hooks/gitlab/" (path_segment(&config.name)) }
+                dt { "Secret" }
+                dd {
+                    @if st.hook_secret.is_some() {
+                        span class="pill pill-ok" { "configured" }
+                    } @else {
+                        span class="pill pill-warn" { "not set" }
+                        span class="muted" { " — set " code { "KUADRAT_HOOK_SECRET" } " (or " code { "_FILE" } ") and restart the daemon" }
+                    }
                 }
             }
-            div class="console-body" { (log_section) }
         }
     };
 
-    layout(&config.name, body).into_response()
+    layout(&config.name, Nav::Apps, body).into_response()
 }
 
 /// The one `#log-error` rendering, shared by both the static tail and the
@@ -408,16 +692,12 @@ fn log_line(line: &str) -> Markup {
 
 /// `GET /app/:name/logs/stream`: the same live journal `api::logs_stream`
 /// follows, rendered as an htmx SSE fragment (`log_line`) instead of JSON.
-/// The page's Follow control (`app_detail`, `?follow=1`) connects here; this
-/// is not a third endpoint but the same shape as the JSON stream with a
-/// different renderer, reusing its backlog and deadline constants.
 pub(crate) async fn app_log_stream(
     State(st): State<AppState>,
     Path(name): Path<String>,
 ) -> ApiResult<Response> {
     // 404 before a stream is opened, the same check and the same error text
-    // `api::logs_stream` uses — a second, hand-rolled copy of this is exactly
-    // what let its error text drift from this one's before this fix.
+    // `api::logs_stream` uses.
     registration(&st, &name)?;
 
     let stream = follow(&*st.exec, &name, LOG_STREAM_BACKLOG)
@@ -431,6 +711,70 @@ pub(crate) async fn app_log_stream(
     ))
 }
 
+// ----------------------------------------------------------- deployments
+
+/// `GET /deploys`: every app's recent deploys in one list, newest first.
+pub(crate) async fn deploys(State(st): State<AppState>) -> Markup {
+    let mut rows: Vec<DeployRow> = st
+        .store
+        .list_app_configs()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|c| {
+            st.store
+                .recent_deploys(&c.name, FLEET_DEPLOYS)
+                .unwrap_or_default()
+        })
+        .collect();
+    rows.sort_by_key(|d| std::cmp::Reverse(d.id));
+    rows.truncate(FLEET_DEPLOYS);
+
+    let body = html! {
+        div class="page-bar" {
+            div {
+                h1 { "Deployments" }
+                p class="subtle" { "The last " (FLEET_DEPLOYS) " deploys across every app." }
+            }
+        }
+        @if rows.is_empty() {
+            div class="empty" {
+                span class="mark" {}
+                p class="lede" { "No deploys yet" }
+                p { "Deploy an app from its page and it shows up here." }
+            }
+        } @else {
+            div class="card flush table-wrap" {
+                table id="fleet-deploys" {
+                    thead {
+                        tr {
+                            th { "Deploy" }
+                            th { "App" }
+                            th { "Status" }
+                            th { "Stage" }
+                            th { "Started" }
+                            th { "Duration" }
+                        }
+                    }
+                    tbody {
+                        @for d in &rows {
+                            @let t = deploy_timing(&st, d);
+                            tr {
+                                td { a class="mono" href={ "/deploy/" (d.id) } { "#" (d.id) } }
+                                td { a href=(app_href(&d.app)) { (d.app) } }
+                                td { (deploy_status_pill(d.status.as_str())) }
+                                td class="mono" { (d.stage.as_str()) }
+                                td class="nowrap" { @if let Some(at) = &t.started { (ago(at)) } @else { span class="muted" { "—" } } }
+                                td class="mono nowrap" { @if let Some(s) = t.secs { (span(s)) } @else { span class="muted" { "—" } } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    layout("Deployments", Nav::Deploys, body)
+}
+
 /// One row of a deploy's timeline — the single renderer for a row, whether it
 /// is drawn from the stored backlog or delivered as a live SSE fragment. A
 /// second copy of this markup, built separately for the two call sites, is
@@ -439,8 +783,7 @@ pub(crate) async fn app_log_stream(
 fn event_row(ev: &StoredEvent) -> Markup {
     let (stage, status) = ev.event.kind.columns();
     // The rail marker's color, from the status the row already spells out in
-    // words — never color alone. Stage statuses and the terminal deploy
-    // statuses share this map because they share the column.
+    // words — never color alone.
     let marker = match status {
         "succeeded" | "done" => "deploy-event ev-ok",
         "failed" => "deploy-event ev-err",
@@ -449,11 +792,74 @@ fn event_row(ev: &StoredEvent) -> Markup {
     };
     html! {
         li class=(marker) {
+            span class="event-at" { (ev.at.split_once(' ').map_or(ev.at.as_str(), |(_, t)| t)) }
+            " "
             span class="event-stage" { (stage) }
             " "
             span class="event-status" { (status) }
             @if let Some(detail) = &ev.event.detail {
                 " " span class="event-detail" { "— " (detail) }
+            }
+        }
+    }
+}
+
+/// Where each stage of the loop got to, from the events alone: the last word
+/// any event said about it, or — for a stage nothing mentioned — `pending`
+/// while the deploy runs and `skipped` once it is over (no secrets, no route).
+fn stage_states(events: &[StoredEvent], live: bool) -> Vec<(&'static str, &'static str)> {
+    STAGES
+        .iter()
+        .map(|&stage| {
+            let last = events.iter().rev().find_map(|ev| match &ev.event.kind {
+                EventKind::Stage { stage: s, status } if s.as_str() == stage => {
+                    Some(status.as_str())
+                }
+                _ => None,
+            });
+            let state = match (last, live) {
+                (Some("succeeded"), _) => "done",
+                (Some("failed"), _) => "failed",
+                (Some(_), true) => "running",
+                (Some(_), false) => "stopped",
+                (None, true) => "pending",
+                (None, false) => "skipped",
+            };
+            (stage, state)
+        })
+        .collect()
+}
+
+/// The deploy's status, timing and stage stepper. While the deploy runs it
+/// re-fetches itself every two seconds (`/deploy/:id/summary`); a finished
+/// render carries no `hx-*` attributes, so the polling stops by itself.
+fn deploy_summary(row: &DeployRow, events: &[StoredEvent], live: bool) -> Markup {
+    let t = timing(events, live);
+    let poll = live.then(|| format!("/deploy/{}/summary", row.id));
+    html! {
+        div id="deploy-summary"
+            hx-get=[poll.as_deref()]
+            hx-trigger=[live.then_some("every 2s")]
+            hx-swap=[live.then_some("outerHTML")]
+        {
+            div class="summary-row" {
+                (deploy_status_pill(row.status.as_str()))
+                @if let Some(at) = &t.started { span class="muted" { "started " (ago(at)) } }
+                @if let Some(s) = t.secs {
+                    span class="muted" { @if live { "running for " } @else { "took " } span class="mono" { (span(s)) } }
+                }
+            }
+            ol class="stepper" {
+                @for (stage, state) in stage_states(events, live) {
+                    li class={ "step step-" (state) } {
+                        span class="step-mark" aria-hidden="true" {}
+                        span class="step-name" { (stage) }
+                        span class="step-state" { (state) }
+                    }
+                }
+            }
+            @if let Some(detail) = &row.detail {
+                div class=(if row.status == DeployStatus::Done { "notice notice-ok" } else { "notice notice-err" }) { (detail) }
             }
         }
     }
@@ -471,54 +877,90 @@ fn event_row(ev: &StoredEvent) -> Markup {
 /// `events_sse` exists to prevent, reintroduced here instead.
 ///
 /// The connect URL carries `?resume=` at the id of the last row this render
-/// already put on the page. Without it, the browser's first `EventSource`
-/// connection carries no `Last-Event-ID` — there is nothing to reconnect
-/// from, it is the first connection — so `events_sse` would replay the whole
-/// backlog on top of the rows already rendered server-side, and htmx's
-/// `hx-swap="beforeend"` would append every one of them a second time. The
-/// query parameter is what tells the stream where the page's own render
-/// already left off; `events_sse` still lets a genuine `Last-Event-ID` win,
-/// since that reflects what the client actually received and this only
-/// reflects what one page load happened to contain.
+/// already put on the page, so `events_sse` does not replay the backlog on
+/// top of the rows already rendered server-side; a genuine `Last-Event-ID`
+/// still wins inside `events_sse`.
 fn deploy_page(row: &DeployRow, events: &[StoredEvent], live: bool) -> Markup {
     let last_id = events.last().map_or(0, |ev| ev.id);
     let connect = live.then(|| format!("/deploy/{}/stream?resume={last_id}", row.id));
+    let here = format!("Deploy #{}", row.id);
     html! {
+        (crumbs(&[
+            ("Apps", Some("/".into())),
+            (row.app.as_str(), Some(app_href(&row.app))),
+            (here.as_str(), None),
+        ]))
         div class="page-bar" {
-            h1 { "Deploy " (row.id) " — " (row.app) }
-            (deploy_status_pill(row.status.as_str()))
-            @if live {
-                span class="pill pill-ok" { "live" }
+            div class="title-row" {
+                h1 { "Deploy " (row.id) " — " (row.app) }
+                @if live {
+                    span class="pill pill-run" { "live" }
+                }
+            }
+            div class="actions" {
+                a class="button button-ghost" href=(app_href(&row.app)) { "View app" }
+                @if !live {
+                    form method="post" action={ "/api/apps/" (path_segment(&row.app)) "/deploy" } {
+                        button type="submit" { "Redeploy" }
+                    }
+                }
             }
         }
-        ul #timeline
-            aria-live=[live.then_some("polite")]
-            hx-ext=[live.then_some("sse")]
-            sse-connect=[connect.as_deref()]
-            sse-swap=[live.then_some("message")]
-            hx-swap=[live.then_some("beforeend")]
-        {
-            @for ev in events { (event_row(ev)) }
+        section class="card" { (deploy_summary(row, events, live)) }
+        h2 { "Deployment log" }
+        div class="console" {
+            div class="console-top" { span { "events — UTC" } }
+            div class="console-body" {
+                ul #timeline
+                    aria-live=[live.then_some("polite")]
+                    hx-ext=[live.then_some("sse")]
+                    sse-connect=[connect.as_deref()]
+                    sse-swap=[live.then_some("message")]
+                    hx-swap=[live.then_some("beforeend")]
+                {
+                    @for ev in events { (event_row(ev)) }
+                }
+            }
         }
     }
 }
 
 /// `GET /deploy/:id`: a deploy's page, live or finished.
 pub async fn deploy_detail(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    let (row, events) = match load_deploy(&st, id) {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let live = row.status == DeployStatus::InProgress;
+    let title = format!("Deploy {}", row.id);
+    layout(&title, Nav::Apps, deploy_page(&row, &events, live)).into_response()
+}
+
+/// `GET /deploy/:id/summary`: the polled status + stepper fragment.
+pub(crate) async fn deploy_summary_fragment(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    match load_deploy(&st, id) {
+        Ok((row, events)) => {
+            let live = row.status == DeployStatus::InProgress;
+            deploy_summary(&row, &events, live).into_response()
+        }
+        Err(res) => res,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn load_deploy(st: &AppState, id: i64) -> Result<(DeployRow, Vec<StoredEvent>), Response> {
     let row = match st.store.deploy(id) {
         Ok(Some(r)) => r,
-        Ok(None) => return not_found("deploy"),
-        Err(e) => return store_unavailable("the deploy", e),
+        Ok(None) => return Err(not_found("deploy")),
+        Err(e) => return Err(store_unavailable("the deploy", e)),
     };
-
-    let events = match st.store.events_for(id) {
-        Ok(evs) => evs,
-        Err(e) => return store_unavailable("the deploy's events", e),
-    };
-
-    let live = row.status == DeployStatus::InProgress;
-    let title = format!("deploy {}", row.id);
-    layout(&title, deploy_page(&row, &events, live)).into_response()
+    match st.store.events_for(id) {
+        Ok(evs) => Ok((row, evs)),
+        Err(e) => Err(store_unavailable("the deploy's events", e)),
+    }
 }
 
 /// The page's own resume hint — see `deploy_page`'s doc comment for why it
@@ -531,9 +973,7 @@ pub struct ResumeQuery {
 }
 
 /// `GET /deploy/:id/stream`: the same `event_row` the page renders, sent as
-/// an htmx SSE fragment instead of a full page. `events_sse` owns everything
-/// about *when* an event reaches this handler; this closure only says what it
-/// looks like once it does.
+/// an htmx SSE fragment instead of a full page.
 pub async fn deploy_stream(
     State(st): State<AppState>,
     Path(id): Path<i64>,
@@ -545,27 +985,48 @@ pub async fn deploy_stream(
     })
 }
 
+// ----------------------------------------------------------------- edges
+
 /// A plain HTML 404, for page routes — kept apart from the JSON API's error
 /// shape so a browser navigating to a missing page gets a page back, not a
 /// JSON blob.
 pub fn not_found(what: &str) -> Response {
     let body = html! {
-        h1 { "Not found" }
-        p { "No such " (what) "." }
+        div class="empty" {
+            span class="mark" {}
+            h1 { "Not found" }
+            p { "No such " (what) "." }
+            a class="button button-ghost" href="/" { "Back to apps" }
+        }
     };
-    (StatusCode::NOT_FOUND, layout("not found", body)).into_response()
+    (StatusCode::NOT_FOUND, layout("Not found", Nav::None, body)).into_response()
+}
+
+/// A browser's deploy request that was refused (already deploying, invalid
+/// spec, …): the reason in a sentence on a page, not a JSON blob.
+pub(crate) fn deploy_refused(name: &str, code: StatusCode, reason: &str) -> Response {
+    let body = html! {
+        (crumbs(&[("Apps", Some("/".into())), (name, Some(app_href(name))), ("Deploy", None)]))
+        h1 { "Could not start a deploy" }
+        div id="deploy-error" class="notice notice-err" role="alert" { (reason) }
+        p { a class="button button-ghost" href=(app_href(name)) { "Back to " (name) } }
+    };
+    (code, layout("Deploy refused", Nav::Apps, body)).into_response()
 }
 
 /// A store read that failed outright, distinct from `not_found`: this is not
 /// "no such app", it is "could not find out". Named after what could not be
-/// read so the operator knows what to go check, the same shape the log
-/// section already uses for an unreadable journal.
+/// read so the operator knows what to go check.
 fn store_unavailable(what: &str, e: anyhow::Error) -> Response {
     let body = html! {
         h1 { "Could not read " (what) }
-        p id="store-error" { "The store could not be read: " (format!("{e:#}")) }
+        p id="store-error" class="notice notice-err" { "The store could not be read: " (format!("{e:#}")) }
     };
-    (StatusCode::INTERNAL_SERVER_ERROR, layout("error", body)).into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        layout("Error", Nav::None, body),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -1019,26 +1480,138 @@ mod tests {
         );
     }
 
-    /// Progressive disclosure: the registration panel is open exactly when
-    /// there is nothing else on the page to look at.
+    /// The empty dashboard points at the New app page instead of a bare table.
     #[tokio::test]
-    async fn the_register_panel_is_open_only_when_the_list_is_empty() {
-        let (app, store, _hub, _d) = harness_parts();
-        let body = body_text(app.clone().oneshot(get("/")).await.expect("send")).await;
-        assert!(body.contains(r#"id="register-panel""#), "{body}");
-        assert!(
-            body.contains("open"),
-            "empty store must open the panel: {body}"
-        );
-
-        register(&store, "web");
+    async fn the_empty_dashboard_points_at_the_new_app_page() {
+        let (app, _store, _hub, _d) = harness_parts();
         let body = body_text(app.oneshot(get("/")).await.expect("send")).await;
-        let panel = body.split(r#"id="register-panel""#).nth(1).expect("panel");
-        let attrs = &panel[..panel.find('>').expect("tag end")];
-        assert!(
-            !attrs.contains("open"),
-            "a populated list keeps it closed: {attrs}"
+        assert!(body.contains(r#"href="/new""#), "{body}");
+        assert!(!body.contains(r#"id="apps""#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_new_app_page_renders_the_form() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app.oneshot(get("/new")).await.expect("send");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_text(res).await;
+        for id in [
+            "register-name",
+            "register-repo-path",
+            "register-domain",
+            "register-port",
+        ] {
+            assert!(body.contains(id), "missing {id}: {body}");
+        }
+    }
+
+    /// A domain with its port registers the route the deploy will serve.
+    #[tokio::test]
+    async fn the_form_registers_a_domain_and_port_as_the_route() {
+        let (app, store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(post_form(
+                "/apps",
+                "name=web&repo_path=/srv/web&domain=web.example.com&port=8080",
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let route = store
+            .app_config("web")
+            .expect("read")
+            .expect("app")
+            .route
+            .expect("route");
+        assert_eq!(
+            (route.domain.as_str(), route.port),
+            ("web.example.com", 8080)
         );
+    }
+
+    /// Half a route is refused with a sentence, and what was typed survives.
+    #[tokio::test]
+    async fn a_domain_without_a_port_comes_back_with_the_fields_kept() {
+        let (app, store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(post_form(
+                "/apps",
+                "name=web&repo_path=/srv/web&domain=web.example.com",
+            ))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let body = body_text(res).await;
+        assert!(body.contains("register-error"), "{body}");
+        assert!(
+            body.contains(r#"value="/srv/web""#),
+            "the repo path was lost: {body}"
+        );
+        assert!(store.app_config("web").expect("read").is_none());
+    }
+
+    /// A browser's refused deploy gets a page with the reason, not JSON.
+    #[tokio::test]
+    async fn a_refused_deploy_from_a_browser_renders_a_page() {
+        let (app, store, _hub, _d) = harness_parts();
+        register(&store, "web");
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/apps/web/deploy")
+            .header("accept", "text/html")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("send");
+        assert!(res.status().is_client_error(), "{}", res.status());
+        let body = body_text(res).await;
+        assert!(body.contains(r#"id="deploy-error""#), "{body}");
+        assert!(body.contains("<html"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_deployments_page_lists_deploys_across_apps() {
+        let (app, store, _hub, _d) = harness_parts();
+        register(&store, "web");
+        let id = store.create_deploy("web").expect("create");
+        let body = body_text(app.oneshot(get("/deploys")).await.expect("send")).await;
+        assert!(body.contains(&format!("/deploy/{id}")), "{body}");
+    }
+
+    /// The summary polls only while the deploy runs; a finished one stops.
+    #[tokio::test]
+    async fn the_deploy_summary_polls_only_while_live() {
+        let (app, store, _hub, _d) = harness_parts();
+        let live = store.create_deploy("web").expect("create");
+        let body = body_text(
+            app.clone()
+                .oneshot(get(&format!("/deploy/{live}/summary")))
+                .await
+                .expect("send"),
+        )
+        .await;
+        assert!(body.contains("hx-trigger"), "{body}");
+
+        store
+            .finish_deploy(live, DeployStatus::Done, None)
+            .expect("finish");
+        let body = body_text(
+            app.oneshot(get(&format!("/deploy/{live}/summary")))
+                .await
+                .expect("send"),
+        )
+        .await;
+        assert!(!body.contains("hx-trigger"), "{body}");
+    }
+
+    #[test]
+    fn epoch_secs_reads_the_store_timestamp() {
+        assert_eq!(super::epoch_secs("1970-01-01 00:00:00"), Some(0));
+        assert_eq!(super::epoch_secs("2000-03-01 00:00:00"), Some(951_868_800));
+        assert_eq!(
+            super::epoch_secs("2026-12-08 01:02:03"),
+            Some(1_796_691_723)
+        );
+        assert_eq!(super::epoch_secs("nonsense"), None);
     }
 
     /// Every log state renders inside the console card — an empty console is

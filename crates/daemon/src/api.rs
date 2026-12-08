@@ -27,6 +27,12 @@ pub fn router(state: AppState) -> Router {
         .route("/app/:name/logs/stream", get(crate::pages::app_log_stream))
         .route("/deploy/:id", get(crate::pages::deploy_detail))
         .route("/deploy/:id/stream", get(crate::pages::deploy_stream))
+        .route(
+            "/deploy/:id/summary",
+            get(crate::pages::deploy_summary_fragment),
+        )
+        .route("/deploys", get(crate::pages::deploys))
+        .route("/new", get(crate::pages::new_app))
         .route("/apps", post(register_form))
         .route("/api/apps", get(list_apps).post(register))
         .route("/api/apps/:name", get(get_app))
@@ -177,9 +183,16 @@ async fn deploy(
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let deploy_id = start_deploy(&st, &name).await?;
+    let html = wants_html(&headers);
+    let deploy_id = match start_deploy(&st, &name).await {
+        Ok(id) => id,
+        // A browser pressed the button: answer with a page that says why,
+        // not the JSON error shape a script would want.
+        Err(e) if html => return Ok(crate::pages::deploy_refused(&name, e.status(), e.message())),
+        Err(e) => return Err(e),
+    };
 
-    if wants_html(&headers) {
+    if html {
         Ok(Redirect::to(&format!("/deploy/{deploy_id}")).into_response())
     } else {
         Ok((StatusCode::OK, Json(DeployAccepted { deploy_id })).into_response())
@@ -292,11 +305,34 @@ pub(crate) fn spawn_reserved_deploy(
 /// `POST /api/apps` so neither handler has to branch on content type for both
 /// its input and its output. Both call `Store::register_app` — one validation
 /// implementation, two presentations.
-async fn register_form(State(st): State<AppState>, Form(req): Form<RegisterRequest>) -> Response {
+async fn register_form(
+    State(st): State<AppState>,
+    Form(form): Form<crate::pages::RegisterForm>,
+) -> Response {
+    let rejected = |reason: &str, form: &crate::pages::RegisterForm| {
+        (
+            StatusCode::BAD_REQUEST,
+            crate::pages::registration_page(Some(reason), form),
+        )
+            .into_response()
+    };
+    let (domain, port) = (form.domain.trim(), form.port.trim());
+    let route = match (domain.is_empty(), port.is_empty()) {
+        (true, true) => None,
+        (true, false) => return rejected("A container port only means something with a domain — add the domain, or clear the port.", &form),
+        (false, true) => return rejected("A domain needs the container port the app listens on.", &form),
+        (false, false) => match port.parse::<u16>() {
+            Ok(p) if p > 0 => Some(Route {
+                domain: domain.to_string(),
+                port: p,
+            }),
+            _ => return rejected(&format!("Port {port:?} is not a valid port (1–65535)."), &form),
+        },
+    };
     let config = AppConfig {
-        name: req.name,
-        repo_path: req.repo_path,
-        route: req.route,
+        name: form.name.trim().to_string(),
+        repo_path: form.repo_path.trim().to_string(),
+        route,
     };
     let _trigger = st.trigger_lock.lock().await;
     match st.store.register_app(&config) {
@@ -307,11 +343,7 @@ async fn register_form(State(st): State<AppState>, Form(req): Form<RegisterReque
         .into_response(),
         // A bare 400 tells the operator nothing; re-render the form they were
         // looking at with the reason on the page.
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            crate::pages::registration_page(Some(&format!("{e:#}"))),
-        )
-            .into_response(),
+        Err(e) => rejected(&format!("{e:#}"), &form),
     }
 }
 
