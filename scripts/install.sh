@@ -7,7 +7,7 @@
 # runs, and the service restarts onto the new binary.
 #
 #   sudo bash scripts/install.sh                        # from this checkout (builds if needed)
-#   sudo bash scripts/install.sh /path/to/kuadrat-v0.2.0 \
+#   sudo bash scripts/install.sh /path/to/kuadrat \
 #                              /path/to/kuadrat.service  # from a release artifact
 #   sudo bash scripts/install.sh --uninstall            # remove binary, unit, and service
 #

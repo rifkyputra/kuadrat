@@ -1,32 +1,67 @@
 name: release
 
-# Build a release artifact for every version tag (v*): the static binary, the
-# shipped systemd unit, and a SHA256 manifest. This is what `scripts/install.sh`
-# installs from — download the tagged binary + unit, then:
-#   sudo bash scripts/install.sh ./kuadrat-vX.Y.Z ./kuadrat.service
+# Build release artifacts for every version tag (v*): a static (musl) binary
+# per architecture, packed with the systemd unit and scripts/install.sh, plus a
+# SHA256SUMS manifest. scripts/get.sh downloads, verifies, and installs these:
+#   curl -fsSL https://raw.githubusercontent.com/rifkyputra/kuadrat/main/scripts/get.sh | sudo bash
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # build-only dry run; publishes nothing
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build release binary
-        run: cargo build --release
-      - name: Stage release assets
+        with:
+          targets: ${{ matrix.target }}
+      # rusqlite's bundled SQLite is C — musl-gcc compiles it for the static build.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build static binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
         run: |
-          mkdir -p dist
-          cp target/release/kuadrat "dist/kuadrat-${GITHUB_REF_NAME}"
-          cp packaging/kuadrat.service dist/kuadrat.service
-          (cd dist && sha256sum kuadrat-* kuadrat.service > SHASUMS.txt)
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
+          file target/${{ matrix.target }}/release/kuadrat | grep -q 'static'
+          target/${{ matrix.target }}/release/kuadrat --version
+      - name: Pack
+        run: |
+          name="kuadrat-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp target/${{ matrix.target }}/release/kuadrat packaging/kuadrat.service scripts/install.sh README.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cp scripts/get.sh dist/ && (cd dist && sha256sum *.tar.gz get.sh > SHA256SUMS)
+      - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          generate_release_notes: true
           fail_on_unmatched_files: true

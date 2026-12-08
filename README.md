@@ -94,23 +94,26 @@ install, upgrade, and uninstall, and it is idempotent by construction
 binary at `/usr/local/bin`, writes the shipped `packaging/kuadrat.service`, and
 enables + starts the daemon.
 
+**One line** (static binary for x86_64 or aarch64, SHA256-verified):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rifkyputra/kuadrat/main/scripts/get.sh | sudo bash
+# pin a version: … | sudo KUADRAT_VERSION=v0.3.0 bash
+```
+
+`get.sh` downloads `kuadrat-<arch>-unknown-linux-musl.tar.gz` from the latest
+GitHub release, checks it against `SHA256SUMS`, and runs the bundled
+`install.sh`.
+
 **From source:**
 
 ```bash
-git clone git@github.com:rifkyputra/kuadrat.git && cd kuadrat
+git clone https://github.com/rifkyputra/kuadrat.git && cd kuadrat
 sudo make install        # builds the release binary, then installs and starts the service
 ```
 
-**From a release artifact** (binary + unit + SHA256 manifest are attached to
-every `v*` GitHub release):
-
-```bash
-# download kuadrat-vX.Y.Z and kuadrat.service from the release page
-sudo bash scripts/install.sh ./kuadrat-vX.Y.Z ./kuadrat.service
-```
-
-**Upgrade:** get the newer binary (pull + `make` or download the newer
-release) and re-run the install command — the unit is rewritten and the
+**Upgrade:** re-run the one-line installer, or pull + `sudo make install`
+from a checkout — the unit is rewritten and the
 service restarts onto the new binary. `kuadrat --version` prints the running
 version.
 
@@ -118,6 +121,8 @@ version.
 
 ```bash
 sudo make uninstall      # or: sudo bash scripts/install.sh --uninstall
+# without a checkout:
+curl -fsSL https://raw.githubusercontent.com/rifkyputra/kuadrat/main/scripts/install.sh | sudo bash -s -- --uninstall
 ```
 
 Needs Podman 4.4+, systemd on cgroups v2, and `git`. Caddy is only required if
