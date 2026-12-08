@@ -32,7 +32,12 @@ pub fn router(state: AppState) -> Router {
         .route("/hooks/gitlab/:app", post(crate::hooks::gitlab))
         .route("/assets/htmx.min.js", get(crate::assets::htmx))
         .route("/assets/sse.min.js", get(crate::assets::sse))
-        .route("/assets/kuadrat.css", get(crate::assets::css));
+        .route("/assets/kuadrat.css", get(crate::assets::css))
+        .route(
+            "/login",
+            get(crate::pages::login_page).post(crate::pages::login),
+        )
+        .route("/logout", post(crate::pages::logout));
 
     let guarded = Router::new()
         .route("/", get(crate::pages::index))

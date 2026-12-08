@@ -12,9 +12,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{Form, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use kuadrat_core::deploy::DeployStatus;
 use kuadrat_core::events::{EventKind, StoredEvent};
 use kuadrat_core::logs::{follow, tail};
@@ -201,6 +201,8 @@ enum Nav {
     Deploys,
     New,
     None,
+    /// The sign-in page: no navigation and no sign-out, since nothing is open yet.
+    SignIn,
 }
 
 /// The squared (`□²`) favicon, inline — matches `docs/assets/favicon.svg`.
@@ -231,12 +233,19 @@ fn layout(title: &str, nav: Nav, body: Markup) -> Markup {
                 div class="shell" {
                     aside class="sidebar" {
                         a class="home" href="/" { span class="mark" {} "kuadrat" }
-                        nav class="nav" aria-label="Main" {
-                            (item("/", "Dashboard", Nav::Apps))
-                            (item("/deploys", "Deployments", Nav::Deploys))
-                            (item("/new", "New app", Nav::New))
+                        @if nav != Nav::SignIn {
+                            nav class="nav" aria-label="Main" {
+                                (item("/", "Dashboard", Nav::Apps))
+                                (item("/deploys", "Deployments", Nav::Deploys))
+                                (item("/new", "New app", Nav::New))
+                            }
                         }
                         div class="sidebar-foot" {
+                            @if nav != Nav::SignIn {
+                                form id="signout" method="post" action="/logout" {
+                                    button type="submit" class="button button-ghost" { "Sign out" }
+                                }
+                            }
                             span { "v" (env!("CARGO_PKG_VERSION")) }
                             span { "loopback · single host" }
                         }
@@ -357,6 +366,89 @@ pub async fn index(State(st): State<AppState>) -> Markup {
     };
 
     layout("Apps", Nav::Apps, body)
+}
+
+// --------------------------------------------------------------- sign in
+
+/// What the sign-in form posts.
+#[derive(Deserialize)]
+pub(crate) struct LoginForm {
+    #[serde(default)]
+    token: String,
+}
+
+/// The sign-in page. The token is pasted, never put in a URL, so it stays
+/// out of browser history and `Referer`.
+fn signin_page(error: Option<&str>) -> Markup {
+    let body = html! {
+        div class="page-bar" {
+            div {
+                h1 { "Sign in" }
+                p class="subtle" { "Paste the API token. On the host: " code { "sudo cat /var/lib/kuadrat/api-token" } }
+            }
+        }
+        section class="card" {
+            @if let Some(reason) = error {
+                div id="signin-error" class="notice notice-err" role="alert" { (reason) }
+            }
+            form id="signin" method="post" action="/login" class="form" {
+                div class="field" {
+                    label for="signin-token" { "API token" }
+                    input id="signin-token" type="password" name="token" required
+                          autocomplete="current-password";
+                }
+                div class="form-actions" {
+                    button type="submit" { "Sign in" }
+                }
+            }
+        }
+    };
+    layout("Sign in", Nav::SignIn, body)
+}
+
+/// `GET /login`.
+pub(crate) async fn login_page(headers: HeaderMap) -> Response {
+    if !crate::auth::host_allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    signin_page(None).into_response()
+}
+
+/// `POST /login`: origin check first (login CSRF), then the token. Success
+/// sets the session cookie, which holds the token itself.
+pub(crate) async fn login(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    if !crate::auth::host_allowed(&headers) || !crate::auth::same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let token = form.token.trim();
+    if !st.api_token.matches(token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            signin_page(Some("Token not accepted.")),
+        )
+            .into_response();
+    }
+    let cookie = format!(
+        "{}={token}; HttpOnly; SameSite=Strict; Path=/",
+        crate::auth::SESSION_COOKIE
+    );
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+}
+
+/// `POST /logout`: same origin check, then expire the cookie.
+pub(crate) async fn logout(headers: HeaderMap) -> Response {
+    if !crate::auth::host_allowed(&headers) || !crate::auth::same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let cookie = format!(
+        "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+        crate::auth::SESSION_COOKIE
+    );
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
 }
 
 // --------------------------------------------------------------- new app
@@ -1785,5 +1877,143 @@ mod tests {
         )
         .await;
         assert!(!body.contains("aria-live"), "{body}");
+    }
+}
+
+/// Sign-in and sign-out through the real router.
+#[cfg(test)]
+mod signin_tests {
+    use crate::api::tests::{body_text, harness_parts, TEST_TOKEN};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::response::Response;
+    use tower::ServiceExt;
+
+    fn login_post(token: &str, site: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/login")
+            .header("host", "127.0.0.1:7457")
+            .header("sec-fetch-site", site)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("token={token}")))
+            .expect("request")
+    }
+
+    fn set_cookie(res: &Response) -> Option<String> {
+        res.headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    }
+
+    #[tokio::test]
+    async fn a_good_token_sets_a_strict_http_only_cookie() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(login_post(TEST_TOKEN, "same-origin"))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+            Some("/")
+        );
+        let cookie = set_cookie(&res).expect("cookie set");
+        assert!(cookie.starts_with(&format!("kuadrat_session={TEST_TOKEN};")));
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "{cookie}");
+        assert!(cookie.contains("Path=/"), "{cookie}");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_token_sets_no_cookie_and_says_nothing_specific() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(login_post("not-the-token", "same-origin"))
+            .await
+            .expect("send");
+        assert!(set_cookie(&res).is_none());
+        let body = body_text(res).await;
+        assert!(body.contains("Token not accepted."), "{body}");
+        assert!(!body.contains("not-the-token"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_cross_site_login_is_refused() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(login_post(TEST_TOKEN, "cross-site"))
+            .await
+            .expect("send");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(set_cookie(&res).is_none());
+    }
+
+    #[tokio::test]
+    async fn logout_expires_the_cookie() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/logout")
+            .header("host", "127.0.0.1:7457")
+            .header("origin", "http://127.0.0.1:7457")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("send");
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+            Some("/login")
+        );
+        let cookie = set_cookie(&res).expect("cookie cleared");
+        assert!(cookie.starts_with("kuadrat_session=;"), "{cookie}");
+        assert!(cookie.contains("Max-Age=0"), "{cookie}");
+    }
+
+    /// Adblock cosmetic filters hide elements whose id or class contains
+    /// these words — in the operator's browser, where no test would see it.
+    #[tokio::test]
+    async fn the_sign_in_page_has_a_password_field_and_no_adblock_bait() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let req = Request::builder()
+            .uri("/login")
+            .header("host", "127.0.0.1:7457")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("send");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_text(res).await;
+        assert!(body.contains(r#"form id="signin""#), "{body}");
+        assert!(body.contains(r#"type="password""#), "{body}");
+        assert!(
+            body.contains(r#"autocomplete="current-password""#),
+            "{body}"
+        );
+        assert!(!body.contains("signout"), "no sign-out before sign-in");
+        for attr in body.split(['<', '>']).flat_map(|tag| {
+            tag.split_whitespace()
+                .filter(|a| a.starts_with("id=") || a.starts_with("class="))
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+        }) {
+            for bait in ["cookie", "consent", "banner", "popup"] {
+                assert!(!attr.contains(bait), "{attr} contains {bait}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shell_offers_sign_out_once_signed_in() {
+        let (app, _store, _hub, _d) = harness_parts();
+        let res = app
+            .oneshot(crate::api::tests::get("/"))
+            .await
+            .expect("send");
+        let body = body_text(res).await;
+        assert!(
+            body.contains(r#"form id="signout" method="post" action="/logout""#),
+            "{body}"
+        );
     }
 }
