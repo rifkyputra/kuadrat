@@ -13,7 +13,7 @@
 //! everywhere else in this system.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kuadrat_core::exec::Executor;
 
@@ -36,6 +36,46 @@ pub enum Handoff {
     },
 }
 
+/// The daemon's API token as this client found it: where it looked, and what
+/// it read there, if anything. `Debug` never prints the token.
+pub struct ClientToken {
+    path: PathBuf,
+    token: Option<String>,
+}
+
+impl std::fmt::Debug for ClientToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientToken")
+            .field("path", &self.path)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl ClientToken {
+    /// `KUADRAT_TOKEN_FILE` if set, else `default` (`Paths.token_path`). An
+    /// unreadable file is not an error here: the request goes out without a
+    /// token and the daemon's 401 is reported as a refusal naming the file.
+    pub fn resolve(default: &Path) -> Self {
+        let path = std::env::var_os("KUADRAT_TOKEN_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default.to_path_buf());
+        let token = std::fs::read_to_string(&path)
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        Self { path, token }
+    }
+
+    #[cfg(test)]
+    fn new(path: &str, token: Option<&str>) -> Self {
+        Self {
+            path: PathBuf::from(path),
+            token: token.map(str::to_string),
+        }
+    }
+}
+
 /// curl's exit status for "failed to connect to host" (`man curl` EXIT
 /// CODES). The one exit this module reads as *unreachable*; every other exit
 /// means curl completed an HTTP exchange (or came close enough that treating
@@ -54,9 +94,17 @@ const CURL_COULD_NOT_CONNECT: i32 = 7;
 /// and a live one that 502s reads as [`Handoff::Refused`] (an "answer" that
 /// was never the daemon's). Bypassing the proxy is what keeps this module's
 /// unreachable/refused distinction meaning what it says.
-pub async fn try_deploy(exec: &dyn Executor, listen: SocketAddr, app: &str) -> Handoff {
+///
+/// The token travels as `-H @-` with the header line on curl's stdin, never
+/// on argv, where any local user could read it from `ps`.
+pub async fn try_deploy(
+    exec: &dyn Executor,
+    listen: SocketAddr,
+    app: &str,
+    token: &ClientToken,
+) -> Handoff {
     let url = format!("http://{listen}/api/apps/{}/deploy", path_segment(app));
-    let args = vec![
+    let mut args = vec![
         "-sS".to_string(),
         "-X".to_string(),
         "POST".to_string(),
@@ -67,10 +115,20 @@ pub async fn try_deploy(exec: &dyn Executor, listen: SocketAddr, app: &str) -> H
         "*".to_string(),
         "-w".to_string(),
         "\n%{http_code}".to_string(),
-        url,
     ];
+    let sent = match &token.token {
+        Some(t) => {
+            args.extend(["-H".to_string(), "@-".to_string(), url]);
+            exec.run_with_stdin("curl", &args, &format!("Authorization: Bearer {t}\n"))
+                .await
+        }
+        None => {
+            args.push(url);
+            exec.run("curl", &args).await
+        }
+    };
 
-    let out = match exec.run("curl", &args).await {
+    let out = match sent {
         Ok(out) => out,
         // Could not even spawn curl (or some other exec-level failure): no
         // response was received either way, so this is the same as no daemon
@@ -95,6 +153,15 @@ pub async fn try_deploy(exec: &dyn Executor, listen: SocketAddr, app: &str) -> H
                 status,
                 message: format!("daemon returned an unreadable response: {body}"),
             },
+        }
+    } else if status == Some(401) {
+        Handoff::Refused {
+            status,
+            message: format!(
+                "the daemon did not accept the API token from {} (missing, unreadable or \
+                 stale); run as root or set KUADRAT_TOKEN_FILE to a readable copy",
+                token.path.display()
+            ),
         }
     } else {
         let message = parse_error_message(body).unwrap_or_else(|| body.trim().to_string());
@@ -130,11 +197,12 @@ pub async fn try_deploy_unless_rooted(
     listen: SocketAddr,
     app: &str,
     root: Option<&Path>,
+    token: &ClientToken,
 ) -> Handoff {
     if root.is_some() {
         return Handoff::Unreachable;
     }
-    try_deploy(exec, listen, app).await
+    try_deploy(exec, listen, app, token).await
 }
 
 /// Split curl's `-w '\n%{http_code}'` output into the response body and the
@@ -190,6 +258,12 @@ mod tests {
     use kuadrat_core::exec::fake::FakeExecutor;
     use kuadrat_core::exec::CommandOutput;
 
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn token() -> ClientToken {
+        ClientToken::new("/var/lib/kuadrat/api-token", Some(TOKEN))
+    }
+
     fn addr() -> SocketAddr {
         "127.0.0.1:7457".parse().unwrap()
     }
@@ -217,7 +291,8 @@ mod tests {
         exec.expect("curl", out(0, r#"{"deploy_id":1}"#, ""));
 
         let handoff =
-            try_deploy_unless_rooted(&exec, addr(), "web", Some(Path::new("/tmp/root"))).await;
+            try_deploy_unless_rooted(&exec, addr(), "web", Some(Path::new("/tmp/root")), &token())
+                .await;
 
         assert!(matches!(handoff, Handoff::Unreachable));
         assert!(
@@ -236,7 +311,7 @@ mod tests {
         exec.expect("curl", out(0, r#"{"deploy_id":7}"#, ""));
 
         assert!(matches!(
-            try_deploy_unless_rooted(&exec, addr(), "web", None).await,
+            try_deploy_unless_rooted(&exec, addr(), "web", None, &token()).await,
             Handoff::Accepted { deploy_id: 7 }
         ));
     }
@@ -250,7 +325,7 @@ mod tests {
             out(7, "", "Failed to connect to 127.0.0.1 port 7457"),
         );
         assert!(matches!(
-            try_deploy(&exec, addr(), "web").await,
+            try_deploy(&exec, addr(), "web", &token()).await,
             Handoff::Unreachable
         ));
     }
@@ -273,7 +348,7 @@ mod tests {
                 "",
             ),
         );
-        match try_deploy(&exec, addr(), "web").await {
+        match try_deploy(&exec, addr(), "web", &token()).await {
             Handoff::Refused { status, message } => {
                 assert_eq!(status, Some(409));
                 assert!(message.contains("already in progress"), "{message}");
@@ -297,7 +372,7 @@ mod tests {
                 "",
             ),
         );
-        match try_deploy(&exec, addr(), "web").await {
+        match try_deploy(&exec, addr(), "web", &token()).await {
             Handoff::Refused { status, message } => {
                 assert_eq!(status, None);
                 assert!(message.contains("already in progress"), "{message}");
@@ -311,7 +386,7 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect("curl", out(0, r#"{"deploy_id":12}"#, ""));
         assert!(matches!(
-            try_deploy(&exec, addr(), "web").await,
+            try_deploy(&exec, addr(), "web", &token()).await,
             Handoff::Accepted { deploy_id: 12 }
         ));
     }
@@ -324,7 +399,7 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect("curl", out(22, r#"{"error":"no app web"}"#, ""));
         assert!(matches!(
-            try_deploy(&exec, addr(), "web").await,
+            try_deploy(&exec, addr(), "web", &token()).await,
             Handoff::Refused { .. }
         ));
     }
@@ -340,7 +415,7 @@ mod tests {
     async fn the_deploy_request_bypasses_any_configured_proxy() {
         let exec = FakeExecutor::new();
         exec.expect("curl", out(0, r#"{"deploy_id":1}"#, ""));
-        try_deploy(&exec, addr(), "web").await;
+        try_deploy(&exec, addr(), "web", &token()).await;
         let (_, args) = &exec.calls()[0];
         assert!(
             args.windows(2).any(|w| w[0] == "--noproxy" && w[1] == "*"),
@@ -356,5 +431,70 @@ mod tests {
         let (body, status) = split_status("{\"error\":\"no app web\"}\n404");
         assert_eq!(body, "{\"error\":\"no app web\"}");
         assert_eq!(status, Some(404));
+    }
+
+    #[tokio::test]
+    async fn the_token_rides_on_stdin_and_never_on_argv() {
+        let exec = FakeExecutor::new();
+        exec.expect("curl", out(0, r#"{"deploy_id":1}"#, ""));
+        try_deploy(&exec, addr(), "web", &token()).await;
+        let (_, args) = &exec.calls()[0];
+        assert!(
+            args.iter().all(|a| !a.contains(TOKEN)),
+            "token on argv: {args:?}"
+        );
+        assert!(args.windows(2).any(|w| w[0] == "-H" && w[1] == "@-"));
+        assert_eq!(
+            exec.stdins(),
+            vec![format!("Authorization: Bearer {TOKEN}\n")]
+        );
+    }
+
+    /// A 401 is the daemon's answer, so it is never a local fallback; the
+    /// message says where the token was looked for and never what it was.
+    #[tokio::test]
+    async fn a_401_is_a_refusal_naming_the_token_file() {
+        let exec = FakeExecutor::new();
+        exec.expect("curl", out(22, "{\"error\":\"unauthorized\"}\n401", ""));
+        match try_deploy(&exec, addr(), "web", &token()).await {
+            Handoff::Refused { status, message } => {
+                assert_eq!(status, Some(401));
+                assert!(message.contains("/var/lib/kuadrat/api-token"), "{message}");
+                assert!(message.contains("KUADRAT_TOKEN_FILE"), "{message}");
+                assert!(!message.contains(TOKEN), "{message}");
+            }
+            other => panic!("a 401 must not fall back: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_token_sends_no_header_and_a_401_is_still_refused() {
+        let exec = FakeExecutor::new();
+        exec.expect("curl", out(22, "{\"error\":\"unauthorized\"}\n401", ""));
+        let missing = ClientToken::new("/nonexistent/api-token", None);
+        let handoff = try_deploy(&exec, addr(), "web", &missing).await;
+        assert!(exec.stdins().is_empty());
+        let (_, args) = &exec.calls()[0];
+        assert!(!args.iter().any(|a| a == "@-"), "{args:?}");
+        match handoff {
+            Handoff::Refused { message, .. } => {
+                assert!(message.contains("/nonexistent/api-token"), "{message}")
+            }
+            other => panic!("must not fall back: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_token_file_is_read_trimmed_and_debug_redacts_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api-token");
+        std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
+        let found = ClientToken::resolve(&path);
+        assert_eq!(found.token.as_deref(), Some(TOKEN));
+        let shown = format!("{found:?}");
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert!(ClientToken::resolve(&dir.path().join("nope"))
+            .token
+            .is_none());
     }
 }

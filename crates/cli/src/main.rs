@@ -171,8 +171,15 @@ async fn main() -> Result<()> {
             if cli.root.is_some() {
                 println!("--root is set; deploying locally instead of handing off to a daemon");
             }
-            match daemon_client::try_deploy_unless_rooted(&exec, listen, &app, cli.root.as_deref())
-                .await
+            let token = daemon_client::ClientToken::resolve(&paths.token_path);
+            match daemon_client::try_deploy_unless_rooted(
+                &exec,
+                listen,
+                &app,
+                cli.root.as_deref(),
+                &token,
+            )
+            .await
             {
                 daemon_client::Handoff::Accepted { deploy_id } => {
                     println!("queued as deploy {deploy_id} on the running daemon");
