@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 320" width="1120" height="320" fill="none">
+  <defs>
+    <marker id="arr-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" stroke="#8b8b93" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-ok-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" stroke="#157f3c" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-warn-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" stroke="#8a6100" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-err-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" stroke="#c42f3a" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <!-- Frame -->
+  <rect x="0" y="0" width="1120" height="320" rx="10" fill="#f7f7f8"/>
+  <rect x="0.5" y="0.5" width="1119" height="319" rx="9.5" stroke="#e4e4e7"/>
+
+  <!-- Header -->
+  <text x="28" y="34" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600">Deploy state machine</text>
+  <text x="232" y="34" fill="#636369" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="12">·  kuadrat deploy &lt;app&gt; &lt;path&gt;</text>
+  <text x="1092" y="34" text-anchor="end" fill="#636369" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">exit 0 only on Done</text>
+  <line x1="28" y1="48" x2="1092" y2="48" stroke="#e4e4e7"/>
+
+  <!-- Stage boxes -->
+  <rect x="28" y="74" width="124" height="64" rx="6" fill="#ffffff" stroke="#d4d4d8"/>
+  <text x="42" y="98" fill="#636369" font-family="ui-monospace, monospace" font-size="10.5">01</text>
+  <text x="64" y="98" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600">Detect</text>
+  <text x="42" y="120" fill="#636369" font-family="ui-monospace, monospace" font-size="11">Containerfile</text>
+  <line x1="152" y1="106" x2="176" y2="106" stroke="#8b8b93" stroke-width="1.5" marker-end="url(#arr-l)"/>
+
+  <rect x="180" y="74" width="124" height="64" rx="6" fill="#ffffff" stroke="#d4d4d8"/>
+  <text x="194" y="98" fill="#636369" font-family="ui-monospace, monospace" font-size="10.5">02</text>
+  <text x="216" y="98" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600">Build</text>
+  <text x="194" y="120" fill="#636369" font-family="ui-monospace, monospace" font-size="11">podman build</text>
+  <line x1="304" y1="106" x2="328" y2="106" stroke="#8b8b93" stroke-width="1.5" marker-end="url(#arr-l)"/>
+
+  <rect x="332" y="74" width="124" height="64" rx="6" fill="#ffffff" stroke="#d4d4d8"/>
+  <text x="346" y="98" fill="#636369" font-family="ui-monospace, monospace" font-size="10.5">03</text>
+  <text x="368" y="98" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600">Secrets</text>
+  <text x="346" y="120" fill="#636369" font-family="ui-monospace, monospace" font-size="11">verify names</text>
+  <line x1="456" y1="106" x2="480" y2="106" stroke="#8b8b93" stroke-width="1.5" marker-end="url(#arr-l)"/>
+
+  <rect x="484" y="74" width="132" height="64" rx="6" fill="#6b16ed" fill-opacity="0.08" stroke="#6b16ed"/>
+  <text x="498" y="98" fill="#5b12cc" font-family="ui-monospace, monospace" font-size="10.5">04</text>
+  <text x="520" y="98" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600">Apply</text>
+  <text x="498" y="120" fill="#5b12cc" font-family="ui-monospace, monospace" font-size="11">.container unit</text>
+  <line x1="616" y1="106" x2="640" y2="106" stroke="#8b8b93" stroke-width="1.5" marker-end="url(#arr-l)"/>
+
+  <rect x="644" y="74" width="124" height="64" rx="6" fill="#ffffff" stroke="#d4d4d8"/>
+  <text x="658" y="98" fill="#636369" font-family="ui-monospace, monospace" font-size="10.5">05</text>
+  <text x="680" y="98" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600">Route</text>
+  <text x="658" y="120" fill="#636369" font-family="ui-monospace, monospace" font-size="11">Caddy + TLS</text>
+  <line x1="768" y1="106" x2="792" y2="106" stroke="#8b8b93" stroke-width="1.5" marker-end="url(#arr-l)"/>
+
+  <rect x="796" y="74" width="144" height="64" rx="6" fill="#ffffff" stroke="#d4d4d8"/>
+  <text x="810" y="98" fill="#636369" font-family="ui-monospace, monospace" font-size="10.5">06</text>
+  <text x="832" y="98" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600">Healthcheck</text>
+  <text x="810" y="120" fill="#636369" font-family="ui-monospace, monospace" font-size="11">cmd / is-active</text>
+  <line x1="940" y1="106" x2="968" y2="106" stroke="#157f3c" stroke-width="1.6" marker-end="url(#arr-ok-l)"/>
+
+  <rect x="972" y="80" width="120" height="52" rx="6" fill="#157f3c" fill-opacity="0.10" stroke="#157f3c" stroke-opacity="0.45"/>
+  <circle cx="994" cy="106" r="4" fill="#157f3c"/>
+  <text x="1008" y="111" fill="#157f3c" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700">Done</text>
+
+  <!-- Safe-zone bracket -->
+  <path d="M 32 152 L 32 162 L 452 162 L 452 152" stroke="#d4d4d8" stroke-width="1.2" fill="none"/>
+  <text x="242" y="182" text-anchor="middle" fill="#636369" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12">Failure here touches nothing on the host — previous version keeps serving</text>
+
+  <!-- Rollback paths -->
+  <path d="M 550 138 L 550 176 L 868 176" stroke="#8a6100" stroke-opacity="0.6" stroke-width="1.4" stroke-dasharray="4 3" fill="none"/>
+  <line x1="706" y1="138" x2="706" y2="176" stroke="#8a6100" stroke-opacity="0.6" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="868" y1="138" x2="868" y2="176" stroke="#8a6100" stroke-opacity="0.6" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <line x1="706" y1="176" x2="706" y2="210" stroke="#8a6100" stroke-width="1.5" marker-end="url(#arr-warn-l)"/>
+
+  <rect x="484" y="214" width="336" height="66" rx="6" fill="#ffffff" stroke="#8a6100" stroke-opacity="0.45"/>
+  <text x="500" y="238" fill="#8a6100" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Compensate in reverse</text>
+  <text x="500" y="260" fill="#4a4a4f" font-family="ui-monospace, monospace" font-size="11">unwind route → re-apply previous spec</text>
+
+  <line x1="820" y1="236" x2="968" y2="236" stroke="#8a6100" stroke-width="1.5" marker-end="url(#arr-warn-l)"/>
+  <rect x="972" y="214" width="120" height="42" rx="6" fill="#8a6100" fill-opacity="0.10" stroke="#8a6100" stroke-opacity="0.45"/>
+  <circle cx="988" cy="235" r="3.5" fill="#8a6100"/>
+  <text x="1000" y="239.5" fill="#8a6100" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">RolledBack</text>
+
+  <path d="M 820 264 L 866 264 L 866 284 L 968 284" stroke="#c42f3a" stroke-width="1.4" fill="none" marker-end="url(#arr-err-l)"/>
+  <text x="876" y="276" fill="#636369" font-family="ui-monospace, monospace" font-size="9.5">if undo fails</text>
+  <rect x="972" y="266" width="120" height="36" rx="6" fill="#c42f3a" fill-opacity="0.10" stroke="#c42f3a" stroke-opacity="0.45"/>
+  <circle cx="988" cy="284" r="3.5" fill="#c42f3a"/>
+  <text x="1000" y="288.5" fill="#c42f3a" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Failed</text>
+
+  <rect x="28" y="214" width="428" height="66" rx="6" fill="#ffffff" stroke="#e4e4e7"/>
+  <text x="44" y="238" fill="#161616" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="600">Crash mid-deploy?</text>
+  <text x="44" y="260" fill="#636369" font-family="ui-monospace, monospace" font-size="11.5">sudo kuadrat reconcile  →  rolls back in-flight locks</text>
+</svg>

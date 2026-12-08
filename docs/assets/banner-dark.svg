@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" fill="none">
+  <defs>
+    <pattern id="grid-dark" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#2a2a2a"/>
+    </pattern>
+    <radialGradient id="glow-dark" cx="78%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#6b16ed" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#101010" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Base surface -->
+  <rect x="0" y="0" width="1280" height="420" rx="12" fill="#101010"/>
+  <rect x="0" y="0" width="1280" height="420" rx="12" fill="url(#grid-dark)"/>
+  <rect x="0" y="0" width="1280" height="420" rx="12" fill="url(#glow-dark)"/>
+  <rect x="0.5" y="0.5" width="1279" height="419" rx="11.5" stroke="#242424"/>
+
+  <!-- Top accent rule -->
+  <rect x="64" y="0" width="112" height="3" rx="1.5" fill="#6b16ed"/>
+
+  <!-- Left column: Brand & Copy -->
+  <g transform="translate(64, 68)">
+    <!-- Logo mark -->
+    <rect x="0" y="0" width="56" height="56" rx="12" fill="#6b16ed"/>
+    <rect x="0.5" y="0.5" width="55" height="55" rx="11.5" stroke="#ffffff" stroke-opacity="0.18"/>
+    <rect x="11" y="21" width="24" height="24" rx="4" stroke="#ffffff" stroke-width="4.5"/>
+    <rect x="34" y="10" width="12" height="12" rx="2.5" fill="#ffffff"/>
+
+    <!-- Wordmark -->
+    <text x="72" y="42" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="700" letter-spacing="-0.03em">kuadrat</text>
+
+    <!-- Version/stage pill -->
+    <rect x="278" y="16" width="84" height="24" rx="4" fill="#181818" stroke="#2f2f2f"/>
+    <text x="320" y="32" text-anchor="middle" fill="#a78bfa" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="600">quadlet</text>
+
+    <!-- Tagline -->
+    <text x="0" y="102" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="23" font-weight="600" letter-spacing="-0.015em">Podman Quadlet deployment daemon</text>
+    <text x="0" y="132" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="23" font-weight="600" letter-spacing="-0.015em">for a single host.</text>
+    <text x="0" y="166" fill="#b4b4b4" font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400">Git repo to a running service with TLS — on systemd, no container daemon.</text>
+
+    <!-- Feature chips -->
+    <g transform="translate(0, 200)">
+      <rect x="0" y="0" width="180" height="36" rx="6" fill="#181818" stroke="#2f2f2f"/>
+      <circle cx="18" cy="18" r="4" fill="#4ade80"/>
+      <text x="32" y="22.5" fill="#ececec" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12.5">0 MB daemon</text>
+
+      <rect x="192" y="0" width="184" height="36" rx="6" fill="#181818" stroke="#2f2f2f"/>
+      <rect x="206" y="14" width="8" height="8" rx="1.5" fill="#a78bfa"/>
+      <text x="224" y="22.5" fill="#ececec" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12.5">systemd native</text>
+
+      <rect x="388" y="0" width="206" height="36" rx="6" fill="#181818" stroke="#2f2f2f"/>
+      <circle cx="406" cy="18" r="4" fill="#60a5fa"/>
+      <text x="420" y="22.5" fill="#ececec" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12.5">Web UI · Hooks · MCP</text>
+    </g>
+
+    <!-- Subtle footer meta -->
+    <text x="0" y="276" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12">Rust · Podman 4.4+ · systemd cgroups v2 · Caddy TLS · Apache-2.0</text>
+  </g>
+
+  <!-- Right column: Console deploy card schematic -->
+  <g transform="translate(744, 54)">
+    <rect x="0" y="0" width="472" height="312" rx="10" fill="#181818" stroke="#2f2f2f"/>
+    <!-- Card header -->
+    <rect x="0" y="0" width="472" height="48" rx="10" fill="#141414"/>
+    <line x1="0" y1="48" x2="472" y2="48" stroke="#242424"/>
+    <rect x="18" y="18" width="12" height="12" rx="2.5" fill="#6b16ed"/>
+    <text x="40" y="29" fill="#ececec" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="13" font-weight="600">kuadrat deploy web ./repo</text>
+    <!-- Done status pill -->
+    <rect x="394" y="13" width="60" height="22" rx="4" fill="#4ade80" fill-opacity="0.14" stroke="#4ade80" stroke-opacity="0.35"/>
+    <circle cx="408" cy="24" r="3" fill="#4ade80"/>
+    <text x="418" y="28" fill="#4ade80" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">Done</text>
+
+    <!-- 2x3 Stage Grid -->
+    <g transform="translate(20, 68)">
+      <!-- Row 1 -->
+      <rect x="0" y="0" width="136" height="66" rx="6" fill="#101010" stroke="#242424"/>
+      <circle cx="16" cy="20" r="3.5" fill="#4ade80"/>
+      <text x="28" y="24" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">1. Detect</text>
+      <text x="16" y="48" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11">Containerfile</text>
+
+      <rect x="148" y="0" width="136" height="66" rx="6" fill="#101010" stroke="#242424"/>
+      <circle cx="164" cy="20" r="3.5" fill="#4ade80"/>
+      <text x="176" y="24" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">2. Build</text>
+      <text x="164" y="48" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11">podman build</text>
+
+      <rect x="296" y="0" width="136" height="66" rx="6" fill="#101010" stroke="#242424"/>
+      <circle cx="312" cy="20" r="3.5" fill="#4ade80"/>
+      <text x="324" y="24" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">3. Secrets</text>
+      <text x="312" y="48" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11">podman secret</text>
+
+      <!-- Row 2 -->
+      <rect x="0" y="80" width="136" height="66" rx="6" fill="#101010" stroke="#6b16ed" stroke-opacity="0.7"/>
+      <circle cx="16" cy="100" r="3.5" fill="#a78bfa"/>
+      <text x="28" y="104" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">4. Apply</text>
+      <text x="16" y="128" fill="#a78bfa" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11">.container unit</text>
+
+      <rect x="148" y="80" width="136" height="66" rx="6" fill="#101010" stroke="#242424"/>
+      <circle cx="164" cy="100" r="3.5" fill="#4ade80"/>
+      <text x="176" y="104" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">5. Route</text>
+      <text x="164" y="128" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11">Caddy auto TLS</text>
+
+      <rect x="296" y="80" width="136" height="66" rx="6" fill="#101010" stroke="#242424"/>
+      <circle cx="312" cy="100" r="3.5" fill="#4ade80"/>
+      <text x="324" y="104" fill="#ececec" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">6. Health</text>
+      <text x="312" y="128" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11">rollback safe</text>
+    </g>
+
+    <!-- Terminal output strip -->
+    <g transform="translate(20, 232)">
+      <rect x="0" y="0" width="432" height="60" rx="6" fill="#0a0a0a" stroke="#242424"/>
+      <text x="14" y="24" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">unit</text>
+      <text x="58" y="24" fill="#d4d4d4" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">kuadrat-web.service</text>
+      <text x="278" y="24" fill="#4ade80" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">active (running)</text>
+
+      <text x="14" y="45" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">route</text>
+      <text x="58" y="45" fill="#a78bfa" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">https://app.example.com</text>
+      <text x="278" y="45" fill="#8a8a8a" font-family="ui-monospace, SFMono-Regular, 'JetBrains Mono', monospace" font-size="11.5">conmon 2.5 MB</text>
+    </g>
+  </g>
+</svg>

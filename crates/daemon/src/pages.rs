@@ -203,8 +203,8 @@ enum Nav {
     None,
 }
 
-/// The square favicon, inline — kuadrat means "squared".
-const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='12' rx='2' fill='%237c3aed'/%3E%3C/svg%3E";
+/// The squared (`□²`) favicon, inline — matches `docs/assets/favicon.svg`.
+const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Crect x='1' y='1' width='14' height='14' rx='3' fill='%236b16ed'/%3E%3Crect x='3.5' y='6.5' width='6' height='6' rx='1' stroke='%23ffffff' stroke-width='1.5'/%3E%3Crect x='9.5' y='3.5' width='3' height='3' rx='0.6' fill='%23ffffff'/%3E%3C/svg%3E";
 
 /// The shell every page shares: a Coolify-style sidebar and a content column.
 fn layout(title: &str, nav: Nav, body: Markup) -> Markup {

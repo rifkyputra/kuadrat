@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg" />
+  <img alt="kuadrat — Podman Quadlet deployment daemon for a single host" src="docs/assets/banner-dark.svg" width="100%" />
+</picture>
+
 # kuadrat
 
 **Podman Quadlet deployment daemon for a single host.**
@@ -59,11 +65,11 @@ and caveats in [`examples/hello-py-docker/README.md`](examples/hello-py-docker/R
 
 ## What it does
 
-```
-kuadrat deploy pbrain
-  Detect → Build → Secrets → Apply → Route → Healthcheck → Done
-                                                   └── failure → RolledBack
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/deploy-loop-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/deploy-loop-light.svg" />
+  <img alt="kuadrat deploy state machine: Detect → Build → Secrets → Apply → Route → Healthcheck → Done (or RolledBack on failure)" src="docs/assets/deploy-loop-dark.svg" width="100%" />
+</picture>
 
 - **Deploy loop** — detect stack, build, render a `.container` unit, route through Caddy with
   automatic TLS, healthcheck, roll back on failure
@@ -346,6 +352,14 @@ A webhook URL carries its token in its path, so prefer `KUADRAT_WEBHOOK_URL_FILE
 `Environment=` line is readable by anyone who can run `systemctl show`, but a file loaded through
 `LoadCredential=`, or via `EnvironmentFile=` as in `packaging/kuadrat.service`, is not. Neither
 variable, nor the URL itself, ever reaches argv — see `crates/daemon/src/webhook.rs`.
+
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+  <img alt="kuadrat single-host architecture: CLI, Web Console, Push Hooks, and MCP over kuadrat-core, SQLite, Podman Quadlet, systemd, and Caddy" src="docs/assets/architecture-dark.svg" width="100%" />
+</picture>
 
 ## Design principles
 
