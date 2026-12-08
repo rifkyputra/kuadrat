@@ -2,7 +2,7 @@
 # kuadrat one-line installer: download a release, verify it, install it.
 #
 #   curl -fsSL https://raw.githubusercontent.com/rifkyputra/kuadrat/main/scripts/get.sh | sudo bash
-#   curl -fsSL …/get.sh | sudo KUADRAT_VERSION=v0.3.1 bash     # pin a version
+#   curl -fsSL …/get.sh | sudo KUADRAT_VERSION=v0.4.0 bash     # pin a version
 #
 # Downloads the static binary for this machine's architecture plus the
 # SHA256SUMS manifest, checks the hash, then hands off to the bundled

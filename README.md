@@ -133,7 +133,7 @@ enables + starts the daemon.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rifkyputra/kuadrat/main/scripts/get.sh | sudo bash
-# pin a version: … | sudo KUADRAT_VERSION=v0.3.1 bash
+# pin a version: … | sudo KUADRAT_VERSION=v0.4.0 bash
 ```
 
 `get.sh` downloads `kuadrat-<arch>-unknown-linux-musl.tar.gz` from the latest
