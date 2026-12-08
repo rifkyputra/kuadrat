@@ -251,7 +251,7 @@ async fn main() -> Result<()> {
             .await?;
         }
         Command::Mcp { listen } => {
-            let daemon = kuadrat_mcp::CurlDaemon { listen };
+            let daemon = kuadrat_mcp::CurlDaemon::new(listen, &paths.token_path);
             if let Err(e) = kuadrat_mcp::probe(&daemon).await {
                 // stderr, never stdout: on stdio, stdout carries only MCP
                 // messages.

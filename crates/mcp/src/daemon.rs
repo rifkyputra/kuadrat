@@ -13,7 +13,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
+
+use tokio::io::AsyncWriteExt;
 
 /// The two verbs the six tools need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,20 +50,84 @@ pub trait Daemon: Send + Sync {
 /// CODES) — the one exit read as *unreachable*.
 const CURL_COULD_NOT_CONNECT: i32 = 7;
 
-/// The daemon over loopback, one `curl` per request.
+/// The daemon over loopback, one `curl` per request, authenticated with the
+/// API token sent as `-H @-` on curl's stdin — never on argv.
 pub struct CurlDaemon {
-    pub listen: SocketAddr,
+    listen: SocketAddr,
+    token_path: PathBuf,
+    token: Option<String>,
+}
+
+impl std::fmt::Debug for CurlDaemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CurlDaemon")
+            .field("listen", &self.listen)
+            .field("token_path", &self.token_path)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl CurlDaemon {
+    /// `KUADRAT_TOKEN_FILE` if set, else `default_token_path` (the caller's
+    /// `Paths.token_path` — this crate does not link `core`). An unreadable
+    /// file is reported by [`probe`] at startup, not here.
+    pub fn new(listen: SocketAddr, default_token_path: &Path) -> Self {
+        let token_path = std::env::var_os("KUADRAT_TOKEN_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_token_path.to_path_buf());
+        let token = std::fs::read_to_string(&token_path)
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        Self {
+            listen,
+            token_path,
+            token,
+        }
+    }
+
+    async fn run_curl(&self, method: Method, url: &str) -> std::io::Result<std::process::Output> {
+        let mut child = tokio::process::Command::new("curl")
+            .args(curl_args(method, url, self.token.is_some()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        if let Some(token) = &self.token {
+            stdin
+                .write_all(format!("Authorization: Bearer {token}\n").as_bytes())
+                .await?;
+        }
+        drop(stdin);
+        child.wait_with_output().await
+    }
+}
+
+/// What a 401 means to the operator: the file it came from (never the token)
+/// and the two ways to fix it.
+fn unauthorized_message(token_path: &Path, had_token: bool) -> String {
+    if had_token {
+        format!(
+            "the daemon did not accept the API token at {} (stale after a rotation?); \
+             run as root or set KUADRAT_TOKEN_FILE",
+            token_path.display()
+        )
+    } else {
+        format!(
+            "cannot read API token at {}; run as root or set KUADRAT_TOKEN_FILE",
+            token_path.display()
+        )
+    }
 }
 
 #[async_trait::async_trait]
 impl Daemon for CurlDaemon {
     async fn request(&self, method: Method, path_and_query: &str) -> Answer {
         let url = format!("http://{}{}", self.listen, path_and_query);
-        let out = match tokio::process::Command::new("curl")
-            .args(curl_args(method, &url))
-            .output()
-            .await
-        {
+        let out = match self.run_curl(method, &url).await {
             Ok(out) => out,
             // Could not even spawn curl: no response was received either way.
             Err(_) => return Answer::Unreachable,
@@ -76,6 +144,11 @@ impl Daemon for CurlDaemon {
             Answer::Ok {
                 body: body.to_string(),
             }
+        } else if http_status == Some(401) {
+            Answer::Refused {
+                status: http_status,
+                message: unauthorized_message(&self.token_path, self.token.is_some()),
+            }
         } else {
             let message = error_message(body).unwrap_or_else(|| body.trim().to_string());
             Answer::Refused {
@@ -88,8 +161,9 @@ impl Daemon for CurlDaemon {
 
 /// The exact flags, pure so the proxy-bypass invariant is testable without
 /// running curl. `--fail-with-body` keeps the body on a 4xx/5xx and
-/// `-w '\n%{http_code}'` appends the real status after it.
-pub fn curl_args(method: Method, url: &str) -> Vec<String> {
+/// `-w '\n%{http_code}'` appends the real status after it. `-H @-` (when
+/// there is a token) makes curl read the `Authorization` line from stdin.
+pub fn curl_args(method: Method, url: &str, token_on_stdin: bool) -> Vec<String> {
     let mut args = vec!["-sS".to_string()];
     if let Method::Post = method {
         args.push("-X".into());
@@ -103,8 +177,12 @@ pub fn curl_args(method: Method, url: &str) -> Vec<String> {
         "*".into(),
         "-w".into(),
         "\n%{http_code}".into(),
-        url.to_string(),
     ]);
+    if token_on_stdin {
+        args.push("-H".into());
+        args.push("@-".into());
+    }
+    args.push(url.to_string());
     args
 }
 
@@ -130,12 +208,18 @@ fn error_message(body: &str) -> Option<String> {
 
 /// The startup gate: one path, always. A daemon that answers — even with a
 /// refusal — is a daemon; only silence is fatal, and the message names the
-/// one command that fixes it.
+/// one command that fixes it. The probe is authenticated like every other
+/// call, so a 401 (a missing or stale token) is also fatal here — reported
+/// once at startup rather than as an error on every tool call.
 pub async fn probe(daemon: &dyn Daemon) -> anyhow::Result<()> {
     match daemon.request(Method::Get, "/api/apps").await {
         Answer::Unreachable => {
             anyhow::bail!("no kuadrat daemon is listening — start one with `kuadrat serve`")
         }
+        Answer::Refused {
+            status: Some(401),
+            message,
+        } => anyhow::bail!("{message}"),
         _ => Ok(()),
     }
 }
@@ -215,7 +299,11 @@ mod tests {
     /// (Same taxonomy as crates/cli/src/daemon_client.rs, same reason.)
     #[test]
     fn curl_args_carry_the_proxy_bypass_and_the_status_trailer() {
-        let args = curl_args(Method::Post, "http://127.0.0.1:7457/api/apps/web/deploy");
+        let args = curl_args(
+            Method::Post,
+            "http://127.0.0.1:7457/api/apps/web/deploy",
+            true,
+        );
         assert!(
             args.windows(2).any(|w| w[0] == "--noproxy" && w[1] == "*"),
             "{args:?}"
@@ -264,5 +352,43 @@ mod tests {
             },
         );
         probe(&fake).await.expect("an answering daemon is a daemon");
+    }
+
+    /// The token reaches curl on stdin only: `curl_args` never takes it, and
+    /// the `Debug` form a log line would print redacts it.
+    #[test]
+    fn the_token_is_never_on_curl_argv() {
+        let path = std::env::temp_dir().join(format!("kuadrat-mcp-token-{}", std::process::id()));
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        std::fs::write(&path, format!("{token}\n")).expect("write");
+        let daemon = CurlDaemon::new("127.0.0.1:7457".parse().unwrap(), &path);
+        assert_eq!(daemon.token.as_deref(), Some(token));
+        let args = curl_args(Method::Get, "http://127.0.0.1:7457/api/apps", true);
+        assert!(args.iter().all(|a| !a.contains(token)), "{args:?}");
+        assert!(args.windows(2).any(|w| w[0] == "-H" && w[1] == "@-"));
+        assert!(!format!("{daemon:?}").contains(token));
+        let bare = curl_args(Method::Get, "http://127.0.0.1:7457/api/apps", false);
+        assert!(!bare.iter().any(|a| a == "@-"), "{bare:?}");
+        std::fs::remove_file(&path).expect("cleanup");
+    }
+
+    /// A missing token is reported once, at startup, naming the file.
+    #[tokio::test]
+    async fn probe_fails_once_at_startup_when_the_token_is_unreadable() {
+        let fake = FakeDaemon::new();
+        fake.expect(
+            Method::Get,
+            "/api/apps",
+            Answer::Refused {
+                status: Some(401),
+                message: unauthorized_message(Path::new("/var/lib/kuadrat/api-token"), false),
+            },
+        );
+        let err = probe(&fake).await.unwrap_err().to_string();
+        assert!(
+            err.contains("cannot read API token at /var/lib/kuadrat/api-token"),
+            "{err}"
+        );
+        assert!(err.contains("KUADRAT_TOKEN_FILE"), "{err}");
     }
 }
