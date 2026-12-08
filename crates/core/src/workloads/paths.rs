@@ -19,6 +19,9 @@ pub struct Paths {
     /// because Quadlet only processes its own extensions: systemd never
     /// reads a `.timer` out of the Quadlet dir.
     pub systemd_dir: PathBuf,
+    /// The daemon's API token. Next to `db_path`: both are kuadrat's own state,
+    /// root-only. `core` only names it — the daemon creates it, clients read it.
+    pub token_path: PathBuf,
 }
 
 impl Default for Paths {
@@ -28,6 +31,7 @@ impl Default for Paths {
             db_path: PathBuf::from("/var/lib/kuadrat/kuadrat.db"),
             caddy_dir: PathBuf::from("/etc/caddy/kuadrat.d"),
             systemd_dir: PathBuf::from("/etc/systemd/system"),
+            token_path: PathBuf::from("/var/lib/kuadrat/api-token"),
         }
     }
 }
@@ -40,6 +44,7 @@ impl Paths {
             db_path: root.join("lib/kuadrat/kuadrat.db"),
             caddy_dir: root.join("caddy/kuadrat.d"),
             systemd_dir: root.join("systemd/system"),
+            token_path: root.join("lib/kuadrat/api-token"),
         }
     }
 }
@@ -126,6 +131,20 @@ mod tests {
             paths.db_path,
             std::path::PathBuf::from("/tmp/kx/lib/kuadrat/kuadrat.db")
         );
+    }
+
+    #[test]
+    fn token_path_sits_next_to_the_db() {
+        assert_eq!(
+            Paths::default().token_path,
+            PathBuf::from("/var/lib/kuadrat/api-token")
+        );
+        let rooted = Paths::rooted(Path::new("/tmp/kx"));
+        assert_eq!(
+            rooted.token_path,
+            PathBuf::from("/tmp/kx/lib/kuadrat/api-token")
+        );
+        assert_eq!(rooted.token_path.parent(), rooted.db_path.parent());
     }
 }
 
