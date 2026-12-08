@@ -283,11 +283,7 @@ async fn run_git(
     args: &[&str],
     action: &str,
 ) -> ApiResult<CommandOutput> {
-    let argv: Vec<String> = ["-C", repo]
-        .into_iter()
-        .chain(args.iter().copied())
-        .map(str::to_string)
-        .collect();
+    let argv = kuadrat_core::exec::git_argv(repo, args);
     let output = tokio::time::timeout(GIT_TIMEOUT, st.exec.run("git", &argv))
         .await
         .map_err(|_| ApiError::internal(format!("git timed out while {action} for {app}")))?
@@ -391,13 +387,34 @@ mod tests {
         let exec = Arc::new(FakeExecutor::new());
         exec.expect_call(
             "git",
-            &["-C", &repo, "symbolic-ref", "--short", "HEAD"],
+            &[
+                "-c",
+                &format!("safe.directory={}", repo),
+                "-C",
+                &repo,
+                "symbolic-ref",
+                "--short",
+                "HEAD",
+            ],
             ok("main\n"),
         );
-        exec.expect_call("git", &["-C", &repo, "fetch", "origin"], ok(""));
         exec.expect_call(
             "git",
             &[
+                "-c",
+                &format!("safe.directory={}", repo),
+                "-C",
+                &repo,
+                "fetch",
+                "origin",
+            ],
+            ok(""),
+        );
+        exec.expect_call(
+            "git",
+            &[
+                "-c",
+                &format!("safe.directory={}", repo),
                 "-C",
                 &repo,
                 "reset",
@@ -535,12 +552,23 @@ mod tests {
         assert!(body_json(response).await.get("deploy_id").is_some());
         let calls = h.exec.calls();
         assert!(calls.iter().any(|(program, args)| {
-            program == "git" && args == &["-C", &h.repo, "fetch", "origin"]
+            program == "git"
+                && args
+                    == &[
+                        "-c",
+                        &format!("safe.directory={}", h.repo),
+                        "-C",
+                        &h.repo,
+                        "fetch",
+                        "origin",
+                    ]
         }));
         assert!(calls.iter().any(|(program, args)| {
             program == "git"
                 && args
                     == &[
+                        "-c",
+                        &format!("safe.directory={}", h.repo),
                         "-C",
                         &h.repo,
                         "reset",
@@ -674,7 +702,14 @@ mod tests {
         let h = hook_harness(true);
         h.exec.expect_call(
             "git",
-            &["-C", &h.repo, "fetch", "origin"],
+            &[
+                "-c",
+                &format!("safe.directory={}", h.repo),
+                "-C",
+                &h.repo,
+                "fetch",
+                "origin",
+            ],
             CommandOutput {
                 status: 1,
                 stdout: String::new(),
@@ -883,7 +918,7 @@ mod tests {
             .filter(|(program, args)| program == "git" && args.iter().any(|arg| arg == "reset"))
             .collect();
         assert_eq!(resets.len(), 1, "only the winning hook resets: {resets:?}");
-        assert_eq!(resets[0].1[1], repo, "reset used a changed registration");
+        assert_eq!(resets[0].1[3], repo, "reset used a changed registration");
 
         drop(deploy_permit);
     }

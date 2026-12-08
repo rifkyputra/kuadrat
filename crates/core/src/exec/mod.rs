@@ -19,6 +19,27 @@ impl CommandOutput {
     }
 }
 
+/// Argv for `git -C <repo> <args…>`, trusting `repo` — and only `repo` — despite
+/// its owner.
+///
+/// The daemon runs git as root from systemd, so a repo owned by the operator's
+/// own user trips git's `safe.directory` check ("dubious ownership") and every
+/// deploy from the web UI or a push hook fails at Detect. `sudo kuadrat deploy`
+/// never hit this because git already trusts the sudo user's repos (`SUDO_UID`).
+/// Registering a repo is the operator's decision to trust it, so the daemon
+/// trusts exactly the registered path, scoped per call — never `*`, never
+/// written to any gitconfig.
+pub fn git_argv(repo: &str, args: &[&str]) -> Vec<String> {
+    let mut argv = vec![
+        "-c".to_string(),
+        format!("safe.directory={repo}"),
+        "-C".to_string(),
+        repo.to_string(),
+    ];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    argv
+}
+
 /// The single seam through which `core` touches the host.
 ///
 /// Every `podman` and `systemctl` invocation goes through this. Implementations:

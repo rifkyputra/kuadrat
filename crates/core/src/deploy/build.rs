@@ -118,7 +118,14 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             CommandOutput {
                 status: 0,
                 stdout: "abc123\n".to_string(),

@@ -41,15 +41,7 @@ pub async fn detect(
 
     let dir = context_dir.to_string_lossy().into_owned();
     let out = exec
-        .run(
-            "git",
-            &[
-                "-C".to_string(),
-                dir,
-                "rev-parse".to_string(),
-                "HEAD".to_string(),
-            ],
-        )
+        .run("git", &crate::exec::git_argv(&dir, &["rev-parse", "HEAD"]))
         .await?;
     if !out.success() {
         bail!(
@@ -97,7 +89,14 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             git_ok("abc123"),
         );
 
@@ -116,7 +115,14 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             git_ok("def456"),
         );
 
@@ -143,7 +149,14 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             CommandOutput {
                 status: 128,
                 stdout: String::new(),
@@ -165,7 +178,14 @@ mod tests {
         let exec = FakeExecutor::new();
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             CommandOutput {
                 status: 0,
                 stdout: String::new(),

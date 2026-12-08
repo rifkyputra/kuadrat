@@ -404,7 +404,14 @@ mod tests {
     fn script_clean(exec: &FakeExecutor, sha: &str, slug: &str, start_result: CommandOutput) {
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             out(0, &format!("{sha}\n"), ""),
         );
         exec.expect_call(
@@ -613,7 +620,14 @@ mod tests {
         // Route runs no command; is-active reports NOT active → Healthcheck fails.
         exec.expect_call(
             "git",
-            &["-C", "/repo", "rev-parse", "HEAD"],
+            &[
+                "-c",
+                "safe.directory=/repo",
+                "-C",
+                "/repo",
+                "rev-parse",
+                "HEAD",
+            ],
             out(0, "abc123\n", ""),
         );
         exec.expect_call(
