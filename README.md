@@ -6,62 +6,83 @@
 
 # kuadrat
 
-**Podman Quadlet deployment daemon for a single host.**
+[![release](https://img.shields.io/github/v/release/rifkyputra/kuadrat)](https://github.com/rifkyputra/kuadrat/releases/latest)
+[![CI](https://github.com/rifkyputra/kuadrat/actions/workflows/ci.yml/badge.svg)](https://github.com/rifkyputra/kuadrat/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Take a git repo to a running service with TLS — on systemd, without a container daemon.
+**Git repo to a running service with TLS, on one Linux host, without a container daemon.**
 
-> Status: **pre-alpha**. Phases 1 through 7 are merged — the CLI builds, deploys, routes, holds
-> secrets, rolls back, and recovers from a crash; `kuadrat serve` runs a daemon with a designed
-> operator console (dark/light, live deploy progress, live log following), signed GitHub/GitLab
-> push-to-deploy hooks, and an outbound webhook; specs can declare scheduled tasks on systemd
-> timers; and `kuadrat mcp` gives an agent six tools over stdio. `packaging/kuadrat.service`
-> runs the daemon under systemd. It binds loopback only, with no authentication — reach it
-> remotely over an SSH tunnel or a VPN. See the [Guide](#guide) to use it today.
+kuadrat is a deploy loop for [Podman Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html):
+it builds your app, turns it into a native systemd unit, routes it through Caddy with automatic
+TLS, health-checks it, and rolls back if anything fails. systemd stays the only supervisor.
+Think Dokku or Coolify, minus Docker.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rifkyputra/kuadrat/main/scripts/get.sh | sudo bash
+sudo kuadrat deploy myapp /srv/myapp --route myapp.example.com:3000
+# /srv/myapp: a repo with a Containerfile + kuadrat.json. Done → https://myapp.example.com
+```
+
+Static binaries for x86_64 and aarch64. Needs Podman 4.4+, systemd (cgroups v2), and Caddy for routing.
+[Your first deploy →](#your-first-deploy)
+
+> **Status: alpha.** The deploy loop, rollback, secrets, routing, crash recovery, web console,
+> push-to-deploy, scheduled tasks and the MCP surface all work and are covered by ~390 tests.
+> The daemon binds loopback only and has no authentication yet. Reach it over an SSH tunnel or
+> a VPN.
 
 ## Why
 
-Deploying an app to one Linux server means choosing between a Kubernetes-shaped stack that
-costs more RAM than the app, or a Docker-based PaaS that runs a daemon and a second supervisor
-alongside systemd.
+Deploying an app to one server usually means a Kubernetes-shaped stack that costs more RAM than
+the app, or a Docker-based PaaS that runs a daemon and a second supervisor next to systemd.
+Podman Quadlet removes the daemon (containers become systemd units), but nothing wraps it in a
+deploy loop. kuadrat is that layer.
 
-Podman Quadlet removes the daemon — containers become native systemd units — but nothing wraps
-it in a deployment loop. There is no "repo to running service with TLS" path on Quadlet, no
-single place to see status and logs, and no agent-operable interface.
-
-kuadrat is that layer. systemd stays the supervisor; kuadrat is the thing that puts workloads
-in front of it.
-
-### Measured
-
-The daemon claim above is testable, so [`examples/`](examples/) ships the same app twice — once
-as a kuadrat deployment, once as a Docker Compose service, with a **byte-identical** `app.py` and
-base image — plus [`examples/bench.py`](examples/bench.py) to measure both.
-
-Supervisor processes only, not the app itself. Ubuntu 24.04, 2 cores, Docker 29.1.3 vs
-Podman 4.9.3:
-
-| | Docker | kuadrat |
+| Supervisor memory, same app | Docker | kuadrat |
 |---|---|---|
-| **Fixed** — before any container exists | `dockerd` 88.8 MB + `containerd` 51.5 MB = **140.3 MB** | **0** — systemd is already running |
-| **Marginal** — per container | `containerd-shim` 10.4 + 2× `docker-proxy` 8.9 = **19.3 MB** | `conmon` **2.5 MB** |
+| **Before any container** | **140.3 MB** (`dockerd` + `containerd`) | **0** (systemd is already running) |
+| **Per container** | **19.3 MB** | **2.5 MB** (`conmon`) |
 | **Ten containers** | **334 MB** | **25 MB** |
 
-**7.8× per container**, and Docker pays the 140 MB before the first one starts. On a 1 GB VPS
-that fixed cost alone is 14% of the machine. Docker runs *two* `docker-proxy` processes per
-published port — one per address family — while `conmon` is the only per-container process on the
-Quadlet side, because systemd is the supervisor and it is running regardless.
+On a 1 GB VPS, Docker's fixed cost alone is 14% of the machine. Throughput: no difference, and
+that is the honest result.
 
-**Throughput showed no difference, and that is the honest result.** One run suggested kuadrat was
-faster; it did not reproduce, and bypassing `docker-proxy` by hitting the container IP directly was
-no faster than going through it — ruling out the obvious explanation. Both runtimes start the same
-process under the same kernel. Anyone quoting a throughput win here is quoting noise.
+<details>
+<summary>How this was measured, and the caveats</summary>
 
-Two caveats before citing these figures: memory is **RSS, not PSS** (`smaps_rollup` is unreadable
-for root-owned processes without `sudo`), which double-counts shared pages and therefore *inflates*
-the multi-process side — the direction is not in doubt but the ratio would shrink. And the host was
-already running ~16 other Docker containers, so `dockerd`'s working set is fatter than a clean
-host's; the marginal figures are matched by container id and port and are unaffected. Full method
-and caveats in [`examples/hello-py-docker/README.md`](examples/hello-py-docker/README.md).
+[`examples/`](examples/) ships the same app twice, once as a kuadrat deployment and once as a
+Docker Compose service, with a **byte-identical** `app.py` and base image, plus
+[`examples/bench.py`](examples/bench.py) to measure both. Supervisor processes only, not the app
+itself. Ubuntu 24.04, 2 cores, Docker 29.1.3 vs Podman 4.9.3.
+
+Docker runs *two* `docker-proxy` processes per published port (one per address family), while
+`conmon` is the only per-container process on the Quadlet side.
+
+One run suggested kuadrat had higher throughput; it did not reproduce, and bypassing `docker-proxy`
+by hitting the container IP directly was no faster. Both runtimes start the same process under
+the same kernel.
+
+Memory is **RSS, not PSS** (`smaps_rollup` is unreadable for root-owned processes without
+`sudo`), which double-counts shared pages and so *inflates* the multi-process side: the direction
+is not in doubt, but the ratio would shrink. The host was also running ~16 other Docker
+containers, so `dockerd`'s working set is larger than on a clean host; the per-container figures
+are matched by container id and port and are unaffected. Full method in
+[`examples/hello-py-docker/README.md`](examples/hello-py-docker/README.md).
+
+</details>
+
+### vs. the alternatives
+
+| | kuadrat | Dokku / Coolify / CapRover | Kamal |
+|---|---|---|---|
+| Runtime | Podman Quadlet, systemd units | Docker daemon | Docker daemon |
+| Supervisor | systemd only | Docker + systemd | Docker + systemd |
+| Scope | one host | one host (Coolify, CapRover: several) | many hosts over SSH |
+| Agent interface | MCP over stdio | none | none |
+| Maturity | alpha | mature | mature |
+
+Pick a mature tool if you need multi-user auth, a plugin ecosystem or multi-host today. Pick
+kuadrat if you want the smallest moving parts on a single VPS and already trust systemd.
 
 ## What it does
 
