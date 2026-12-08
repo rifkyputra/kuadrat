@@ -29,7 +29,7 @@ Static binaries for x86_64 and aarch64. Needs Podman 4.4+, systemd (cgroups v2),
 [Your first deploy →](#your-first-deploy)
 
 > **Status: alpha.** The deploy loop, rollback, secrets, routing, crash recovery, web console,
-> push-to-deploy, scheduled tasks and the MCP surface all work and are covered by ~390 tests.
+> push-to-deploy, scheduled tasks and the MCP surface all work and are covered by ~420 tests.
 > The daemon binds loopback only and every non-hook route needs its API token
 > ([Signing in](#signing-in)). Reach it over an SSH tunnel or a VPN.
 
