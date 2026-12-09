@@ -1,6 +1,6 @@
 ---
-title: Automation and MCP
-description: Configure authenticated GitHub/GitLab push hooks, deployment events and the MCP agent surface.
+title: GitHub webhooks, GitLab hooks and MCP
+description: Automate Kuadrat deployments with signed GitHub or GitLab webhooks. Configure deployment events and connect agents through the MCP interface.
 ---
 
 # Automation and MCP

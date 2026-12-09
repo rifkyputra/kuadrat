@@ -1,7 +1,7 @@
 ---
 layout: page
-title: Deploy on your terms
-description: Your app, one Linux host, systemd. Deploy with Podman Quadlet, health checks, rollback and an operator console.
+title: Podman Quadlet deployments with systemd
+description: Deploy apps on one Linux host with Kuadrat, an open-source Podman Quadlet deployment tool with systemd, Caddy TLS, health checks and rollback.
 sidebar: false
 ---
 

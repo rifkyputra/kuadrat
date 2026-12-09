@@ -1,6 +1,6 @@
 ---
-title: Architecture and scope
-description: How Kuadrat connects its CLI, console and MCP tools to Podman Quadlet, systemd and Caddy.
+title: Podman Quadlet and systemd architecture
+description: Understand how Kuadrat connects Podman Quadlet, systemd and Caddy. Review CLI, console and MCP boundaries and the limits of single-host deployment.
 ---
 
 # Architecture and scope

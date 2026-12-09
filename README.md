@@ -474,13 +474,17 @@ the website, not for Kuadrat. Existing `docs/assets/` files are its public asset
 ```bash
 npm ci --prefix site
 npm run dev --prefix site
+npm test --prefix site
 npm run build --prefix site
 npm run preview --prefix site
 ```
 
 Open the URL printed by the command with the `/kuadrat/` base path. Builds fail on
-dead documentation links. `.github/workflows/pages.yml` builds pull requests and
-deploys the static site to GitHub Pages only from `main`.
+dead documentation links. SEO metadata lives in the VitePress page-data hook so
+canonical URLs, social tags and JSON-LD also update during client-side navigation.
+`npm test` builds the site and checks the metadata contract and generated noindex 404.
+`.github/workflows/pages.yml` tests and builds pull requests, then deploys the static
+site to GitHub Pages only from `main`.
 
 ## Prior art
 

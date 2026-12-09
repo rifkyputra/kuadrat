@@ -1,6 +1,6 @@
 ---
-title: Console and security
-description: Access the Kuadrat console over SSH and handle its API token safely.
+title: Web console, SSH access and API tokens
+description: Access the Kuadrat web console through an SSH tunnel. Manage API tokens and securely use the CLI, MCP and HTTP API on a single Linux host.
 ---
 
 # Console and security
