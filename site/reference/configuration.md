@@ -1,6 +1,6 @@
 ---
-title: Workload configuration
-description: The kuadrat.json workload schema, route requirements, and systemd-timer tasks.
+title: kuadrat.json workload configuration
+description: "Configure Kuadrat workloads: containers, environment variables, secrets, published ports, health checks, Caddy routes and systemd timers."
 ---
 
 # Workload configuration

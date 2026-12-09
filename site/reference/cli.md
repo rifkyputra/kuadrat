@@ -1,6 +1,6 @@
 ---
-title: CLI and host paths
-description: Kuadrat commands, daemon addresses, managed files and environment variables.
+title: CLI commands and Linux host paths
+description: Find Kuadrat deployment, workload, secret, daemon and MCP commands, environment variables and managed file locations on a Linux host.
 ---
 
 # CLI and host paths

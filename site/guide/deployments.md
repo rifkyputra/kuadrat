@@ -1,6 +1,6 @@
 ---
-title: Deployments and routing
-description: Understand the deploy loop, configure Caddy routing, and recover a failed deployment.
+title: Podman deployments, Caddy routing and rollback
+description: Run the Kuadrat deploy loop, route domains with Caddy TLS, configure health checks and recover failed Podman Quadlet deployments.
 ---
 
 # Deployments and routing

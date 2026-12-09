@@ -1,6 +1,6 @@
 ---
-title: Day-to-day operations
-description: Manage workload lifecycle, logs, Podman secrets, systemd timers and upgrades.
+title: Logs, Podman secrets and systemd timers
+description: Start and stop Kuadrat workloads, inspect journald logs, manage Podman secrets, schedule systemd timer tasks and upgrade or uninstall safely.
 ---
 
 # Day-to-day operations

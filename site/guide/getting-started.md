@@ -1,6 +1,6 @@
 ---
-title: Getting started
-description: Install Kuadrat and deploy the included Python service on a Linux host.
+title: Install and deploy with Podman Quadlet
+description: Install Kuadrat on Linux and deploy a Python app with Podman Quadlet and systemd. Follow the first deployment, health check and console sign-in.
 ---
 
 # Getting started
