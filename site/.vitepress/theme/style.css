@@ -1,0 +1,190 @@
+:root {
+  --vp-font-family-base: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --vp-font-family-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --vp-c-brand-1: #6414d9;
+  --vp-c-brand-2: #5711be;
+  --vp-c-brand-3: #6b16ed;
+  --vp-c-brand-soft: #6b16ed12;
+  --vp-c-bg: #f7f7fa;
+  --vp-c-bg-alt: #efeff4;
+  --vp-c-bg-soft: #eeeef4;
+  --vp-c-text-1: #202027;
+  --vp-c-text-2: #595966;
+  --vp-c-text-3: #696975;
+  --vp-button-brand-bg: #6b16ed;
+  --vp-button-brand-hover-bg: #5711be;
+  --kq-surface: #ffffff;
+  --kq-ink-on-color: #ffffff;
+  --kq-line: #d9d9e3;
+  --kq-success: #24834b;
+  --kq-radius: 12px;
+  --kq-control-radius: 6px;
+  --kq-space-1: 4px;
+  --kq-space-2: 8px;
+  --kq-space-3: 12px;
+  --kq-space-4: 16px;
+  --kq-space-5: 24px;
+  --kq-space-6: 32px;
+  --kq-space-7: 48px;
+  --kq-space-8: 64px;
+}
+
+.dark {
+  --vp-c-brand-1: #b28aff;
+  --vp-c-brand-2: #c6a7ff;
+  --vp-c-brand-3: #8d5ae8;
+  --vp-c-brand-soft: #b28aff16;
+  --vp-c-bg: #17171c;
+  --vp-c-bg-alt: #111115;
+  --vp-c-bg-soft: #24242c;
+  --vp-c-text-1: #eeeef4;
+  --vp-c-text-2: #b3b3c2;
+  --vp-c-text-3: #a3a3b3;
+  --kq-surface: #202027;
+  --kq-line: #383844;
+  --kq-success: #75d89c;
+}
+
+:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 4px;
+}
+
+.kq-home {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 0 var(--kq-space-5);
+}
+
+.kq-intro {
+  display: grid;
+  gap: var(--kq-space-7);
+  align-items: center;
+  padding: var(--kq-space-8) 0;
+}
+
+.kq-release {
+  color: var(--vp-c-text-2);
+  font-size: 14px;
+  margin-bottom: var(--kq-space-5);
+}
+
+.kq-copy h1 {
+  font-size: clamp(48px, 5.4vw, 72px);
+  line-height: 1.04;
+  letter-spacing: -0.055em;
+  font-weight: 600;
+  margin: 0 0 var(--kq-space-5);
+}
+
+.kq-summary {
+  max-width: 42ch;
+  color: var(--vp-c-text-2);
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+.kq-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--kq-space-5);
+  margin-top: var(--kq-space-6);
+}
+
+.kq-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--kq-space-4);
+  min-height: 48px;
+  padding: var(--kq-space-3) var(--kq-space-5);
+  border-radius: var(--kq-control-radius);
+  background: var(--vp-button-brand-bg);
+  color: var(--kq-ink-on-color);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.kq-button:hover { background: var(--vp-button-brand-hover-bg); }
+.kq-button:active { transform: translateY(1px); }
+.kq-text-link, .kq-capabilities a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--vp-c-brand-1);
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.kq-text-link:hover, .kq-capabilities a:hover { color: var(--vp-c-brand-2); }
+.kq-text-link:active, .kq-capabilities a:active { text-decoration-thickness: 2px; }
+.kq-requirements { margin-top: var(--kq-space-5); font-size: 14px; color: var(--vp-c-text-2); }
+
+.kq-console { min-width: 0; margin: 0; }
+.kq-window {
+  display: flex;
+  align-items: center;
+  gap: var(--kq-space-2);
+  padding: var(--kq-space-4);
+  background: var(--kq-surface);
+  border: 1px solid var(--kq-line);
+  border-bottom: 0;
+  border-radius: var(--kq-radius) var(--kq-radius) 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.kq-window-note { margin-left: auto; color: var(--vp-c-text-2); }
+.kq-signal { width: 8px; height: 8px; border-radius: 50%; background: var(--kq-success); }
+.kq-console img { width: 100%; height: auto; border: 1px solid var(--kq-line); border-radius: 0 0 var(--kq-radius) var(--kq-radius); }
+.kq-console figcaption { margin-top: var(--kq-space-3); font-size: 14px; line-height: 1.5; color: var(--vp-c-text-2); }
+.kq-dark { display: none; }
+.dark .kq-dark { display: block; }
+.dark .kq-light { display: none; }
+
+.kq-flow, .kq-workbench { border-top: 1px solid var(--kq-line); padding: var(--kq-space-8) 0; }
+.kq-section-copy { max-width: 65ch; }
+.kq-home h2 { font-size: 32px; line-height: 1.2; letter-spacing: -0.035em; font-weight: 600; margin: 0 0 var(--kq-space-4); }
+.kq-section-copy p, .kq-start p { font-size: 18px; line-height: 1.6; color: var(--vp-c-text-2); }
+.kq-command {
+  display: flex;
+  gap: var(--kq-space-4);
+  overflow-x: auto;
+  padding: var(--kq-space-5);
+  margin: var(--kq-space-6) 0;
+  background: var(--kq-surface);
+  border: 1px solid var(--kq-line);
+  border-radius: var(--kq-control-radius);
+  font-size: 16px;
+  white-space: nowrap;
+}
+.kq-command > span { color: var(--vp-c-text-2); }
+.kq-command code { font-family: var(--vp-font-family-mono); }
+.kq-diagram { overflow-x: auto; margin-bottom: var(--kq-space-4); }
+.kq-flow-image { width: 100%; min-width: 1024px; height: auto; }
+.kq-capabilities { display: grid; gap: var(--kq-space-7); margin-top: var(--kq-space-7); }
+.kq-capabilities article { max-width: 54ch; }
+.kq-capabilities h3 { font-size: 20px; line-height: 1.4; font-weight: 600; margin-bottom: var(--kq-space-3); }
+.kq-capabilities p { color: var(--vp-c-text-2); font-size: 16px; line-height: 1.6; margin-bottom: var(--kq-space-2); }
+.kq-start { display: flex; flex-direction: column; gap: var(--kq-space-6); align-items: flex-start; padding: var(--kq-space-7); margin-bottom: var(--kq-space-8); border-radius: var(--kq-radius); background: var(--vp-c-bg-soft); }
+.kq-start p { max-width: 56ch; }
+.kq-start .kq-button { flex-shrink: 0; }
+
+@media (min-width: 768px) {
+  .kq-home { padding: 0 var(--kq-space-7); }
+  .kq-capabilities { grid-template-columns: 1fr 1fr; column-gap: var(--kq-space-8); }
+}
+@media (min-width: 1024px) {
+  .kq-intro { grid-template-columns: 0.85fr 1.15fr; gap: var(--kq-space-6); }
+  .kq-start { flex-direction: row; justify-content: space-between; align-items: center; }
+}
+@media (max-width: 639px) {
+  .kq-start { padding: var(--kq-space-5); }
+  .kq-window-note { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
+  .kq-button:active { transform: none; }
+}

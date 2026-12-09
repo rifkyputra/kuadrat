@@ -120,5 +120,8 @@ on this macOS machine.
 
 ## Approval
 
-D1 is proposed for approval. Implementation has not started. Publishing needs an
-explicit choice covering push/PR/merge and GitHub Pages enablement.
+Rifky approved D1 at commit `66164018dacd7ca4f9727681f15322954e95f402`:
+implementation, commit/push of `feat/github-pages`, PR and merge into `main` after
+passing checks, Pages enablement and public verification. Approval and execution
+evidence are recorded in BB task PERS-22. Rifky explicitly exempted the Obsidian
+review note because that vault is behind upstream and has unrelated local changes.

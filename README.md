@@ -26,7 +26,9 @@ sudo kuadrat deploy myapp /srv/myapp --route myapp.example.com:3000
 ![Deploying an app from the kuadrat console: the deploy timeline goes from detect to healthcheck live, then the dashboard shows three apps running](docs/assets/demo.gif)
 
 Static binaries for x86_64 and aarch64. Needs Podman 4.4+, systemd (cgroups v2), and Caddy for routing.
-[Your first deploy →](#your-first-deploy)
+[Website](https://rifkyputra.github.io/kuadrat/) ·
+[Your first deploy →](https://rifkyputra.github.io/kuadrat/guide/getting-started.html) ·
+[Documentation](https://rifkyputra.github.io/kuadrat/guide/getting-started.html)
 
 > **Status: alpha.** The deploy loop, rollback, secrets, routing, crash recovery, web console,
 > push-to-deploy, scheduled tasks and the MCP surface all work and are covered by ~420 tests.
@@ -447,6 +449,10 @@ API token; see [Signing in](#signing-in).
 
 ## Documentation
 
+The [public user guide](https://rifkyputra.github.io/kuadrat/guide/getting-started.html)
+covers installation, deployments, console security, operations, automation and the
+configuration reference. The documents below preserve the design history.
+
 | Document | What |
 |---|---|
 | [Phase 1 design](docs/design/2026-08-10-design.md) | Architecture, components, data flow, error handling, testing |
@@ -459,6 +465,22 @@ API token; see [Signing in](#signing-in).
 | [Plans](docs/plans/) | Per-gate implementation plans, task by task |
 | [Known gaps](docs/known-gaps.md) | Deferred findings, acceptance records, what to re-read before which phase |
 | [ADRs](docs/adr/) | Decisions and their reasoning |
+
+### Develop the documentation site
+
+The VitePress site is isolated in `site/`; Node.js 22+ and npm are needed only for
+the website, not for Kuadrat. Existing `docs/assets/` files are its public assets.
+
+```bash
+npm ci --prefix site
+npm run dev --prefix site
+npm run build --prefix site
+npm run preview --prefix site
+```
+
+Open the URL printed by the command with the `/kuadrat/` base path. Builds fail on
+dead documentation links. `.github/workflows/pages.yml` builds pull requests and
+deploys the static site to GitHub Pages only from `main`.
 
 ## Prior art
 
