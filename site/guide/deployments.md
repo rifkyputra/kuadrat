@@ -28,6 +28,9 @@ sets `image`, and `--route` overrides a route in the spec.
 A redeploy restarts the app when its image, its spec or the value of one of its
 secrets changed. If none did, the running container is left alone.
 
+After a successful deploy, Kuadrat removes all but the three newest images of that
+app. It never removes an image that a container uses, or another app's.
+
 Use a committed, intentional checkout. Uncommitted changes are built and deployed
 too; the image ID in the tag then differs, but the commit in it does not say so.
 

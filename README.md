@@ -214,7 +214,8 @@ last deploy → error. The `app` argument always wins over the spec's `name` fie
 always wins over the spec's `route`. So a redeploy after an edit is just `kuadrat deploy worker
 ~/apps/worker` again; the image is rebuilt and tagged
 `localhost/kuadrat-worker:<git-sha>-<image-id>`. The app restarts when its image, its spec or the
-value of one of its secrets changed, and keeps running untouched when none did.
+value of one of its secrets changed, and keeps running untouched when none did. After a successful
+deploy, all but the app's three newest images are removed; one in use never is.
 
 ### Routing an app
 

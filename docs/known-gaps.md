@@ -422,6 +422,16 @@ service's status, and the journal (readable via `tail_logs` only if the task log
 app's unit, which it does not — it is its own unit). kuadrat's store records deploys, not task
 runs. If task observability matters later, the store's event model is where it would go.
 
+## From image cleanup — what stays on disk
+
+A successful deploy keeps an app's three newest images and removes the rest
+(`crates/core/src/deploy/images.rs`). Two things still accumulate:
+
+- **Build-stage layers.** A multi-stage build leaves untagged images as its cache. Podman does not
+  record which app they came from, so kuadrat cannot tell them from the operator's own.
+  `podman image prune` removes them; the next build is slower.
+- **Images of removed apps.** `kuadrat remove` leaves the app's last three images.
+
 ## From the auth change — what the API token does not cover
 
 [`plans/2026-09-22-p1-daemon-auth-and-csrf.md`](plans/2026-09-22-p1-daemon-auth-and-csrf.md)

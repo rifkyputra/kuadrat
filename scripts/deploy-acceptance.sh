@@ -19,6 +19,7 @@ bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 cleanup() {
   "$BIN" remove "$APP" >/dev/null 2>&1
   podman secret rm "$SECRET" >/dev/null 2>&1
+  podman images --format '{{.Repository}}:{{.Tag}}' | grep "^localhost/kuadrat-${SLUG}:" | xargs -r podman rmi -f >/dev/null 2>&1
   rm -rf "$WORK"
   systemctl daemon-reload
 }
@@ -64,6 +65,15 @@ echo two > "$WORK/$APP/content"
 printf two | "$BIN" secret set "$SECRET" >/dev/null
 "$BIN" deploy "$APP" "$WORK/$APP" 2>&1 | grep -q 'Done' && ok "rotated secret -> Done" || bad "rotated secret did not reach Done"
 [ "$(podman exec "$UNIT" cat "/run/secrets/$SECRET")" = two ] && ok "the new secret is in use" || bad "Done, but the old secret is still in use"
+
+echo "== old images are removed, the newest three are kept"
+echo three > "$WORK/$APP/content"; "$BIN" deploy "$APP" "$WORK/$APP" >/dev/null 2>&1
+OLDEST=$(podman images --no-trunc --sort created --format '{{.ID}} {{.Repository}}' | grep " localhost/kuadrat-${SLUG}$" | tail -n1 | cut -d' ' -f1)
+echo four > "$WORK/$APP/content"; OUT4=$("$BIN" deploy "$APP" "$WORK/$APP" 2>&1); echo "$OUT4"
+COUNT=$(podman images --no-trunc --format '{{.ID}} {{.Repository}}' | grep " localhost/kuadrat-${SLUG}$" | sort -u | wc -l)
+[ "$COUNT" = 3 ] && ok "three images left after four builds" || bad "$COUNT images left, expected 3"
+podman image exists "$OLDEST" && bad "the oldest image is still there" || ok "the oldest image is gone"
+[ "$(podman exec "$UNIT" cat /content)" = four ] && ok "the newest version is running" || bad "the newest version is not running"
 
 echo "== an app that crashes after start is rolled back"
 GOOD=$(podman inspect --format '{{.Image}}' "$UNIT")

@@ -112,6 +112,7 @@ pub struct Ctx<'a> {
 pub mod build;
 pub mod detect;
 pub mod health;
+mod images;
 mod run;
 
 pub use run::reconcile;

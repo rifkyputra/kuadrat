@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context as _, Result};
 use crate::deploy::build::build;
 use crate::deploy::detect::detect;
 use crate::deploy::health::healthcheck;
+use crate::deploy::images::prune;
 use crate::deploy::{Ctx, DeployOutcome, DeployStatus, Stage};
 use crate::events::{Event, EventStatus};
 use crate::gateway::{apply_route, remove_route};
@@ -30,6 +31,10 @@ use crate::workloads::apply::{apply, remove};
 /// deploy still gets its full budget; only a never-resolving health command
 /// trips this.
 const HEALTHCHECK_STAGE_CAP: Duration = Duration::from_secs(90);
+
+/// Cap on removing old images, which happens before a healthy deploy reports
+/// `Done` and so must not be able to hold it up.
+const PRUNE_CAP: Duration = Duration::from_secs(30);
 
 /// Deploy `spec` from the repo at `repo`. Returns the terminal outcome
 /// (`Done`/`RolledBack`/`Failed`); returns `Err` only when the deploy could not
@@ -235,6 +240,17 @@ async fn run_stages(
 
     let json = serde_json::to_string(&spec).context("serializing the deployed spec")?;
     ctx.store.put_spec(&spec.name, slug, &json)?;
+
+    // Before `finished`, which releases the lock `prune` relies on. The new
+    // version is live and healthy, so a failed cleanup is only worth a line;
+    // the next deploy tries again.
+    let previous_image = previous.as_ref().map_or("", |p| p.image.as_str());
+    match tokio::time::timeout(PRUNE_CAP, prune(ctx.exec, slug, &[&image, previous_image])).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("removing old images of {}: {e:#}", spec.name),
+        Err(_) => eprintln!("removing old images of {} timed out", spec.name),
+    }
+
     finished(ctx, deploy_id, DeployStatus::Done, None)?;
     Ok(DeployOutcome::Done { image })
 }
