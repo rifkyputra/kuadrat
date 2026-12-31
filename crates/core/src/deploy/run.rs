@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context as _, Result};
 use crate::deploy::build::build;
 use crate::deploy::detect::detect;
 use crate::deploy::health::healthcheck;
+use crate::deploy::images::prune;
 use crate::deploy::{Ctx, DeployOutcome, DeployStatus, Stage};
 use crate::events::{Event, EventStatus};
 use crate::gateway::{apply_route, remove_route};
@@ -30,6 +31,10 @@ use crate::workloads::apply::{apply, remove};
 /// deploy still gets its full budget; only a never-resolving health command
 /// trips this.
 const HEALTHCHECK_STAGE_CAP: Duration = Duration::from_secs(90);
+
+/// Cap on removing old images, which happens before a healthy deploy reports
+/// `Done` and so must not be able to hold it up.
+const PRUNE_CAP: Duration = Duration::from_secs(30);
 
 /// Deploy `spec` from the repo at `repo`. Returns the terminal outcome
 /// (`Done`/`RolledBack`/`Failed`); returns `Err` only when the deploy could not
@@ -235,6 +240,17 @@ async fn run_stages(
 
     let json = serde_json::to_string(&spec).context("serializing the deployed spec")?;
     ctx.store.put_spec(&spec.name, slug, &json)?;
+
+    // Before `finished`, which releases the lock `prune` relies on. The new
+    // version is live and healthy, so a failed cleanup is only worth a line;
+    // the next deploy tries again.
+    let previous_image = previous.as_ref().map_or("", |p| p.image.as_str());
+    match tokio::time::timeout(PRUNE_CAP, prune(ctx.exec, slug, &[&image, previous_image])).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("removing old images of {}: {e:#}", spec.name),
+        Err(_) => eprintln!("removing old images of {} timed out", spec.name),
+    }
+
     finished(ctx, deploy_id, DeployStatus::Done, None)?;
     Ok(DeployOutcome::Done { image })
 }
@@ -399,6 +415,25 @@ mod tests {
         }
     }
 
+    const IMAGE_ID: &str = "sha256:0123456789abcdef0123456789abcdef";
+    const SHOW: &str = "--property=ActiveState,NRestarts";
+
+    /// Script what `build` does after `podman build`: read the ID, add the
+    /// content tag.
+    fn script_tagging(exec: &FakeExecutor, sha: &str, slug: &str) {
+        let image = format!("localhost/kuadrat-{slug}:{sha}");
+        exec.expect_call(
+            "podman",
+            &["image", "inspect", "--format", "{{.Id}}", &image],
+            out(0, &format!("{IMAGE_ID}\n"), ""),
+        );
+        exec.expect_call(
+            "podman",
+            &["tag", &image, &format!("{image}-0123456789ab")],
+            out(0, "", ""),
+        );
+    }
+
     /// Script a `FakeExecutor` for a clean deploy of an app with no secrets,
     /// no route, and no health_cmd. `start_result` lets a test fail the Apply.
     fn script_clean(exec: &FakeExecutor, sha: &str, slug: &str, start_result: CommandOutput) {
@@ -439,9 +474,10 @@ mod tests {
         );
         exec.expect_call(
             "systemctl",
-            &["is-active", &format!("kuadrat-{slug}")],
-            out(0, "active\n", ""),
+            &["show", SHOW, &format!("kuadrat-{slug}")],
+            out(0, "ActiveState=active\nNRestarts=0\n", ""),
         );
+        script_tagging(exec, sha, slug);
     }
 
     fn fsys_with_repo() -> FakeFileSystem {
@@ -531,7 +567,7 @@ mod tests {
         h
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_clean_deploy_runs_every_stage_and_returns_done() {
         let dir = tempdir().unwrap();
         let store = Store::open(&dir.path().join("k.db")).unwrap();
@@ -558,7 +594,7 @@ mod tests {
         assert_eq!(
             outcome,
             DeployOutcome::Done {
-                image: "localhost/kuadrat-web:abc123".into()
+                image: "localhost/kuadrat-web:abc123-0123456789ab".into()
             }
         );
         // The lock was released: a fresh acquire succeeds.
@@ -617,7 +653,7 @@ mod tests {
         let exec = FakeExecutor::new();
 
         // Full forward path succeeds until healthcheck. No route on the spec, so
-        // Route runs no command; is-active reports NOT active → Healthcheck fails.
+        // Route runs no command; the unit reports failed → Healthcheck fails.
         exec.expect_call(
             "git",
             &[
@@ -651,9 +687,10 @@ mod tests {
         exec.expect_call("systemctl", &["start", "kuadrat-web"], out(0, "", ""));
         exec.expect_call(
             "systemctl",
-            &["is-active", "kuadrat-web"],
-            out(3, "failed\n", ""),
+            &["show", SHOW, "kuadrat-web"],
+            out(0, "ActiveState=failed\nNRestarts=5\n", ""),
         );
+        script_tagging(&exec, "abc123", "web");
         // Compensation for a Healthcheck failure: unwind_route then unwind_apply.
         // The spec has no route, so no fragment was written — `remove_route` sees
         // an absent (unowned) fragment and returns early WITHOUT reloading Caddy,
@@ -993,7 +1030,7 @@ mod tests {
 
     /// A deploy that reaches Done must have emitted Started and Succeeded for
     /// all six stages, in order. This is what the browser renders.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_successful_deploy_emits_every_stage_in_order() {
         let h = harness_ok();
         let sink = FakeSink::new();
@@ -1031,7 +1068,7 @@ mod tests {
     /// Every emitted event must carry the id the store assigned it, and the
     /// ids must ascend. A subscriber filters on `id > last_seen`; a zero or a
     /// repeat would silently drop events.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn emitted_events_carry_ascending_store_ids() {
         let h = harness_ok();
         let sink = FakeSink::new();
@@ -1100,7 +1137,7 @@ mod tests {
     /// Persist-before-publish: everything the sink saw is also in the store,
     /// with the same ids. A reconnecting browser reads the store for the
     /// backlog, so a gap here is an event the user can never recover.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn every_emitted_event_is_also_durable_with_the_same_id() {
         let h = harness_ok();
         let sink = FakeSink::new();
@@ -1162,7 +1199,7 @@ mod tests {
     /// same-ids-in-the-end property: the assertion runs inside `emit`, before
     /// the deploy loop moves on, so it can only pass if the store already has
     /// the row.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn every_event_is_durable_at_the_moment_it_is_emitted() {
         let h = harness_ok();
         let sink = AssertingSink { store: &h.store };
@@ -1180,7 +1217,7 @@ mod tests {
 
     /// The gap this closes: before it, a `Done` deploy was indistinguishable
     /// from one that stalled after the last stage event.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_successful_deploy_emits_a_terminal_done_event_last() {
         let h = harness_ok();
         let sink = FakeSink::new();

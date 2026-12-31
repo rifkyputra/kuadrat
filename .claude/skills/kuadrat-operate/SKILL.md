@@ -9,7 +9,7 @@ description: Use when operating a host whose workloads are managed by kuadrat (t
 
 kuadrat deploys container workloads as Podman Quadlet units. **systemd is the only supervisor**, and **the spec is the source of truth — unit files are derived artifacts kuadrat owns and overwrites.** Fixing a workload means fixing its spec and redeploying, never editing unit files.
 
-Anything that writes (`deploy`, `apply`, `remove`, `secret set|rm`, `reconcile`) needs **root**; `list` and `status` do not. `secret ls` queries the invoking user's podman store, so use `sudo` to see what root-level deploys use.
+Anything that writes (`deploy`, `apply`, `remove`, `start|stop|restart`, `secret set|rm`, `reconcile`) needs **root**; `list` and `status` do not. `secret ls` queries the invoking user's podman store, so use `sudo` to see what root-level deploys use.
 
 ## Naming — get this right first
 
@@ -17,7 +17,7 @@ Workload `api` becomes:
 
 - systemd unit **`kuadrat-api.service`** — never bare `api.service`
 - Quadlet file `kuadrat-api.container`
-- image `localhost/kuadrat-api:<git-sha>` — tagged by the build
+- image `localhost/kuadrat-api:<git-sha>-<image-id>` — tagged by the build
 
 The `kuadrat-` prefix is both the collision guard and the ownership signal. `<slug>` is derived from the name: lowercased, alphanumerics kept, spaces/`-`/`_` collapsed to single dashes, everything else dropped — `My_App v2` → `my-app-v2`.
 
@@ -39,6 +39,7 @@ The `kuadrat-` prefix is both the collision guard and the ownership signal. `<sl
 | `build <path>` | build + tag image only |
 | `apply <file.json>` | apply a spec directly — no build, no route |
 | `remove <name>` / `status <name>` / `list` | manage applied workloads |
+| `start\|stop\|restart <name>` | power an installed app without rebuilding; refused mid-deploy |
 | `secret set\|ls\|rm <name>` | podman secrets; values via **stdin** |
 | `reconcile` | roll back deploys left in flight by a crash |
 | `serve [--listen addr]` | the HTTP daemon (API, web UI, events) |
@@ -53,7 +54,7 @@ The `kuadrat-` prefix is both the collision guard and the ownership signal. `<sl
 
 ## Changing a workload
 
-Spec source, in order: **`kuadrat.json` in the app repo → spec stored from the last deploy → error.** kuadrat **never clones** — the repo already sits on the host (e.g. `~/apps/<app>`). There is no push-to-deploy and no polling: edit `kuadrat.json` (or `git pull` the repo), then rerun `sudo kuadrat deploy <app> <path>`.
+Spec source, in order: **`kuadrat.json` in the app repo → spec stored from the last deploy → error.** kuadrat **never clones** — the repo already sits on the host (e.g. `~/apps/<app>`). To redeploy by hand, edit `kuadrat.json` (or `git pull` the repo), then rerun `sudo kuadrat deploy <app> <path>`. An app can also redeploy on `git push` through a signed GitHub or GitLab webhook (`/hooks/github/<app>`, `/hooks/gitlab/<app>`). That works only if the host sets `KUADRAT_HOOK_SECRET_FILE` or `KUADRAT_HOOK_SECRET`, and only for the branch checked out on the host. **An accepted push runs `git reset --hard` on that checkout**, so never leave work in it. There is no polling.
 
 - Spec `image` is **ignored on deploy** — the build tags from the checked-out commit. "Wrong image" means wrong checkout, not a spec field.
 - The `<app>` argument overrides spec `name`; `--route` overrides spec `route`.
@@ -84,11 +85,11 @@ Specs carry secret **names** only; values live in `podman secret` and pass via s
 printf '%s' "$TOKEN" | sudo kuadrat secret set api-token
 ```
 
-A missing named secret fails the deploy up front, before anything touches the host. Secrets resolve at container creation, so a changed value takes effect on the next `systemctl restart kuadrat-<slug>` or redeploy. To detach a secret from one workload, remove it from that spec's `secrets` and redeploy — `secret rm` deletes the value for every workload using it.
+A missing named secret fails the deploy up front, before anything touches the host. Secrets resolve at container creation, so a changed value takes effect on the next `systemctl restart kuadrat-<slug>` or redeploy (a redeploy restarts the app when its image, spec or a secret's value changed, and only then). To detach a secret from one workload, remove it from that spec's `secrets` and redeploy — `secret rm` deletes the value for every workload using it.
 
 ## The kuadrat daemon itself
 
-`kuadrat.service` (`packaging/kuadrat.service` in the repo, installed to `/etc/systemd/system/`) runs `kuadrat serve --listen 127.0.0.1:7457` — **loopback only, no auth**; reach it remotely via SSH tunnel (`ssh -L 7457:127.0.0.1:7457 <host>`, then open `http://127.0.0.1:7457/`) or VPN, never by widening the bind. The web UI is at `http://127.0.0.1:7457/`. Health: `systemctl status kuadrat`, `journalctl -u kuadrat -e`, and `curl -fsS http://127.0.0.1:7457/api/apps` as a liveness probe (there is no `/healthz`). Webhook config goes through `KUADRAT_WEBHOOK_URL_FILE` via `EnvironmentFile=`, not `KUADRAT_WEBHOOK_URL` in an `Environment=` line — the URL carries its token and `systemctl show` exposes `Environment=` to anyone.
+`kuadrat.service` (`packaging/kuadrat.service` in the repo, installed to `/etc/systemd/system/`) runs `kuadrat serve --listen 127.0.0.1:7457` — **loopback only, API token required** (since v0.4.0) on everything except the sign-in page, static assets and push hooks. The token is in `/var/lib/kuadrat/api-token` (root only); whoever holds it can deploy, stop and read the logs of every app, so never print it or pass it in argv; reach it remotely via SSH tunnel (`ssh -L 7457:127.0.0.1:7457 <host>`, then open `http://127.0.0.1:7457/`) or VPN, never by widening the bind. The web UI is at `http://127.0.0.1:7457/`. Health: `systemctl status kuadrat`, `journalctl -u kuadrat -e`, and `curl -fsS -o /dev/null http://127.0.0.1:7457/login` as a liveness probe that needs no token (there is no `/healthz`; `/api/apps` answers 401 without one). Webhook config goes through `KUADRAT_WEBHOOK_URL_FILE` via `EnvironmentFile=`, not `KUADRAT_WEBHOOK_URL` in an `Environment=` line — the URL carries its token and `systemctl show` exposes `Environment=` to anyone.
 
 ## The MCP surface (agent access)
 
@@ -117,8 +118,8 @@ and gets **six tools** — `list_apps`, `get_app`, `deploy`, `get_deploy`, `tail
 |---|---|
 | `systemctl status api` | the unit is `kuadrat-api.service` |
 | editing the `.container` file or adding drop-ins | derived artifact — reverted next deploy; edit the spec, redeploy |
-| commit + push expecting a deploy | kuadrat never clones; run `kuadrat deploy` on the host |
-| setting spec `image` to change the tag | ignored on deploy; the build tags from the git sha |
+| commit + push expecting a deploy | only with a push hook configured, and only for the checked-out branch; otherwise run `kuadrat deploy` on the host |
+| setting spec `image` to change the tag | ignored on deploy; the build tags from the git sha and image ID |
 | `QUADLET_UNIT_DIRS` or user units for dry runs | use `--root <dir>` |
 | curling the daemon from another machine | loopback only; SSH tunnel |
 | treating `RolledBack` as the emergency | rollback worked; `Failed` is the one needing a human |

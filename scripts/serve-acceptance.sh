@@ -93,7 +93,7 @@ mkdir -p "$WORK/$APP"
 cat > "$WORK/$APP/Containerfile" <<'EOF'
 FROM docker.io/library/alpine:3
 RUN apk add --no-cache busybox-extras && mkdir -p /www && printf OK > /www/index.html
-CMD ["httpd", "-f", "-p", "8000", "-h", "/www"]
+CMD ["sh", "-c", "trap 'exit 0' TERM; httpd -f -p 8000 -h /www & wait"]
 EOF
 cat > "$WORK/$APP/kuadrat.json" <<EOF
 {"name":"$APP","image":"","command":null,"env":[],"ports":["${APP_PORT}:8000"],"volumes":[],

@@ -6,9 +6,12 @@ use anyhow::{bail, Result};
 use crate::exec::Executor;
 use crate::fs::FileSystem;
 use crate::managed::ensure_owned;
+use crate::secrets;
 use crate::spec::WorkloadSpec;
 use crate::workloads::paths::{task_container_path, task_stem_prefix, task_timer_path};
-use crate::workloads::render::{render, render_task, render_timer, MANAGED_MARKER};
+use crate::workloads::render::{
+    render, render_task, render_timer, with_secret_versions, MANAGED_MARKER,
+};
 
 pub use crate::workloads::paths::{task_unit_name, unit_name, unit_path, Paths};
 
@@ -16,7 +19,8 @@ pub use crate::workloads::paths::{task_unit_name, unit_name, unit_path, Paths};
 /// tasks: one oneshot `.container` + `.timer` per task, enabled after the
 /// reload, with task units the spec no longer names pruned.
 ///
-/// Idempotent: the same spec produces byte-identical output. Refuses to touch a unit file
+/// Idempotent: the same spec, image and secret values produce byte-identical
+/// output. Refuses to touch a unit file
 /// kuadrat does not own.
 pub async fn apply(
     exec: &dyn Executor,
@@ -70,6 +74,9 @@ pub async fn apply(
         ensure_owned(fsys, &tf.container, MANAGED_MARKER, "overwrite").await?;
         ensure_owned(fsys, &tf.timer, MANAGED_MARKER, "overwrite").await?;
     }
+
+    let versions = secrets::versions(exec, &spec.secrets).await?;
+    let unit = with_secret_versions(&unit, &versions);
 
     let previous = if fsys.exists(&path).await? {
         Some(fsys.read_to_string(&path).await?)
@@ -683,6 +690,48 @@ mod tests {
             calls[3].1,
             vec!["start".to_string(), "kuadrat-pbrain".to_string()],
             "second apply's systemctl action must be start; calls: {calls:?}"
+        );
+    }
+
+    /// Podman copies a secret into the container at creation, so a deploy after
+    /// `kuadrat secret set` that only runs `start` leaves the old value in use.
+    #[tokio::test]
+    async fn a_rotated_secret_restarts_the_workload() {
+        const INSPECT: [&str; 5] = [
+            "secret",
+            "inspect",
+            "--format",
+            "{{.Spec.Name}} {{.ID}} {{.UpdatedAt}}",
+            "api-token",
+        ];
+        let inspected = |id: &str| CommandOutput {
+            stdout: format!("api-token {id} 2026-12-31\n"),
+            ..ok()
+        };
+        let restart = vec!["restart".to_string(), "kuadrat-pbrain".to_string()];
+        let dir = tempdir().expect("tempdir");
+        let paths = Paths::rooted(dir.path());
+        let fs = LocalFileSystem;
+        let fake = FakeExecutor::new();
+        fake.expect("systemctl", ok());
+        let mut spec = WorkloadSpec::new("pbrain", "alpine");
+        spec.secrets = vec!["api-token".into()];
+
+        fake.expect_call("podman", &INSPECT, inspected("id1"));
+        apply(&fake, &fs, &paths, &spec).await.expect("first apply");
+        apply(&fake, &fs, &paths, &spec).await.expect("same value");
+        assert!(!fake.calls().iter().any(|(_, a)| a == &restart));
+
+        fake.expect_call("podman", &INSPECT, inspected("id2"));
+        apply(&fake, &fs, &paths, &spec).await.expect("new value");
+        assert!(fake.calls().iter().any(|(_, a)| a == &restart));
+
+        let unit = std::fs::read_to_string(unit_path(&paths, "pbrain")).expect("unit");
+        assert!(
+            unit.starts_with(&format!(
+                "{MANAGED_MARKER}\n# kuadrat-secret: api-token id2"
+            )),
+            "{unit}"
         );
     }
 

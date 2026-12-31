@@ -138,11 +138,16 @@ should be built on the same ownership check rather than a second one.
 
 ## Injection family (same root as C2)
 
-`WorkloadSpec::validate()` rejects `\n` and `\r` in every rendered field, closing directive
-injection. It does **not** escape `%`. Quadlet copies `Exec=` into the generated `ExecStart=`, where
-systemd expands specifiers (`%H`, `%i`, …); the same applies to `Environment=`. A literal `%` needs
-`%%`. Pre-existing, narrower than C2, and unchanged by the fix wave — but it is the residual of the
-same family and should be closed when secrets handling lands.
+**Closed 2026-12-31.** `WorkloadSpec::validate()` rejects `\n` and `\r` in every rendered field, and
+the renderer now escapes `%` as `%%` in every free-form one, so systemd no longer expands a specifier
+inside a name, an image, a port, a secret name or a health command such as `curl -w '%{http_code}'`.
+
+`MemoryMax=` is the one exception, because `50%` there means half of physical memory. It is validated
+instead: systemd silently ignores a size it cannot parse (`256m`, `512MB`) and runs the app without a
+limit, so `validate()` now rejects those.
+
+`no_bare_percent_survives_in_any_rendered_unit` puts a `%` in every field, so a field added later
+without escaping fails that test.
 
 ## Smaller items
 
@@ -269,16 +274,12 @@ address into the `.socket` unit, where `Config::validate`'s loopback refusal no 
 Revisit only with a replacement for that guard: the daemon would have to check the address of the
 socket it inherits and refuse a non-loopback one, which is the same rule enforced one step later.
 
-## H7 acceptance — UNRUN
+## H7 acceptance — UNRUN (CLOSED, 2026-12-31)
 
-`scripts/serve-acceptance.sh` exists and is wired into `scripts/verify-all.sh`, but it has never
-been run. It needs root (system Quadlet units + `daemon-reload`) and starts a real daemon on this
-host, which is why it is not run automatically. Run it with:
-
-```bash
-PATH=$HOME/.cargo/bin:$PATH cargo build --release
-sudo bash scripts/serve-acceptance.sh
-```
+`scripts/serve-acceptance.sh` runs with every other acceptance script in the `acceptance` job of
+`.github/workflows/ci.yml`, on Podman 4.9, the series where the hang below was recorded. Locally,
+`scripts/verify-all.sh` needs root and shares `/var/lib/kuadrat` with an installed daemon, so use a
+host whose workloads you can disturb.
 
 ## From H7 acceptance — a local deploy hung in Healthcheck, unexplained
 
@@ -420,6 +421,16 @@ A scheduled task's result lives where systemd puts it: `systemctl list-timers`, 
 service's status, and the journal (readable via `tail_logs` only if the task logs under the
 app's unit, which it does not — it is its own unit). kuadrat's store records deploys, not task
 runs. If task observability matters later, the store's event model is where it would go.
+
+## From image cleanup — what stays on disk
+
+A successful deploy keeps an app's three newest images and removes the rest
+(`crates/core/src/deploy/images.rs`). Two things still accumulate:
+
+- **Build-stage layers.** A multi-stage build leaves untagged images as its cache. Podman does not
+  record which app they came from, so kuadrat cannot tell them from the operator's own.
+  `podman image prune` removes them; the next build is slower.
+- **Images of removed apps.** `kuadrat remove` leaves the app's last three images.
 
 ## From the auth change — what the API token does not cover
 

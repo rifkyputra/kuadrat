@@ -5,7 +5,7 @@
 
 set -uo pipefail
 
-BIN=/home/kyy/devbox/kuadrat/target/release/kuadrat
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/release/kuadrat
 NAME=kuadrat-g3-test
 VALUE="top-secret-value-$$"
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # kuadrat phase-1 real-host acceptance.
-# Run as root:  sudo bash kuadrat-acceptance.sh
+# Run as root:  sudo bash scripts/acceptance.sh
 # Expects the release binary to already be built (as your normal user).
 
 set -uo pipefail
 
-BIN=/home/kyy/devbox/kuadrat/target/release/kuadrat
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/release/kuadrat
 SPEC=/tmp/kuadrat-acceptance-spec.json
 NAME=acceptance-demo
 SLUG=acceptance-demo
@@ -18,18 +18,20 @@ bad()  { echo "  FAIL  $1"; fail=$((fail+1)); }
 step() { echo; echo "== $1"; }
 
 [ -x "$BIN" ] || { echo "FATAL: $BIN not found. Build it first as your normal user:"; \
-                   echo "  cd ~/devbox/kuadrat && PATH=\$HOME/.cargo/bin:\$PATH cargo build --release"; exit 1; }
+                   echo "  PATH=\$HOME/.cargo/bin:\$PATH cargo build --release"; exit 1; }
 
 echo "kuadrat phase-1 acceptance"
 echo "binary : $BIN"
 echo "podman : $(podman --version 2>/dev/null || echo MISSING)"
 echo "unit   : $UNIT_FILE"
 
+# The test apps trap TERM: a shell running as PID 1 ignores it otherwise, and
+# podman waits 10 seconds before killing the container on every stop.
 cat > "$SPEC" <<'EOF'
 {
   "name": "acceptance-demo",
   "image": "docker.io/library/alpine:3",
-  "command": ["sh", "-c", "echo kuadrat acceptance running; sleep 3600"],
+  "command": ["sh", "-c", "trap 'exit 0' TERM; echo kuadrat acceptance running; sleep 3600 & wait"],
   "env": [["GREETING", "hello world"]],
   "ports": [],
   "volumes": [],
@@ -51,7 +53,7 @@ step "1. apply"
 grep -q '^# kuadrat-managed: true' "$UNIT_FILE" 2>/dev/null && ok "managed marker present" || bad "managed marker missing"
 grep -q 'MemoryMax=128M' "$UNIT_FILE" 2>/dev/null && ok "MemoryMax rendered" || bad "MemoryMax missing"
 # I1 regression: the spaced argument must be quoted, not split
-grep -q 'Exec=sh -c "echo kuadrat acceptance running; sleep 3600"' "$UNIT_FILE" 2>/dev/null \
+grep -qF "Exec=sh -c \"trap 'exit 0' TERM; echo kuadrat acceptance running; sleep 3600 & wait\"" "$UNIT_FILE" 2>/dev/null \
   && ok "I1: Exec= argument correctly quoted" || { bad "I1: Exec= quoting wrong"; grep '^Exec=' "$UNIT_FILE"; }
 
 step "2. systemd sees it"
@@ -93,7 +95,21 @@ else
 fi
 rm -f /tmp/kuadrat-inject-spec.json
 
-step "7. remove"
+step "7. A % reaches podman and systemd as written"
+PCT=kuadrat-100h-pct
+cat > /tmp/kuadrat-pct-spec.json <<'EOF'
+{"name":"100%h pct","image":"docker.io/library/alpine:3","command":["sh","-c","trap 'exit 0' TERM; sleep 3600 & wait"],"env":[],"ports":[],
+ "volumes":[],"secrets":[],"memory_max":null,"health_cmd":"echo '%{http_code}' %H","restart_policy":"Always"}
+EOF
+"$BIN" apply /tmp/kuadrat-pct-spec.json >/dev/null 2>&1
+podman inspect --format '{{.Config.Healthcheck.Test}}' "$PCT" 2>/dev/null | grep -qF "echo '%{http_code}' %H" \
+  && ok "health_cmd kept its %" || bad "health_cmd was: $(podman inspect --format '{{.Config.Healthcheck.Test}}' "$PCT" 2>&1)"
+[ "$(systemctl show -p Description --value "$PCT")" = "kuadrat workload 100%h pct" ] \
+  && ok "the description kept its %" || bad "description was: $(systemctl show -p Description --value "$PCT")"
+"$BIN" remove "100%h pct" >/dev/null 2>&1
+rm -f /tmp/kuadrat-pct-spec.json
+
+step "8. remove"
 "$BIN" remove "$NAME"; rc=$?
 [ $rc -eq 0 ] && ok "remove exited 0" || bad "remove exited $rc"
 [ ! -f "$UNIT_FILE" ] && ok "unit file gone" || bad "unit file still present"

@@ -95,6 +95,29 @@ pub async fn ensure_all(exec: &dyn Executor, names: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// One line per named secret identifying its current value without revealing
+/// it: name, podman's ID, and the time it was last set. Podman copies a secret
+/// into a container when the container is created, so a rotated value reaches a
+/// running app only through a restart; Apply compares these lines to know when
+/// one is due.
+pub async fn versions(exec: &dyn Executor, names: &[String]) -> Result<Vec<String>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec![
+        "secret".to_string(),
+        "inspect".to_string(),
+        "--format".to_string(),
+        "{{.Spec.Name}} {{.ID}} {{.UpdatedAt}}".to_string(),
+    ];
+    args.extend(names.iter().cloned());
+    let out = exec.run("podman", &args).await?;
+    if !out.success() {
+        bail!("podman secret inspect failed: {}", out.stderr.trim());
+    }
+    Ok(out.stdout.lines().map(|l| l.trim().to_string()).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

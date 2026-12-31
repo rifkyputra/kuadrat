@@ -49,17 +49,20 @@ every restart. With the handler the container stops in well under a second,
 measured at 0.29 s.
 
 **`"image": ""`** in `kuadrat.json`. The deploy loop overwrites it with the
-image it just built, tagged by commit (`run.rs` sets `spec.image` after the
+image it just built, tagged by commit and image ID (`run.rs` sets `spec.image` after the
 Build stage). Anything you put there is discarded, so the empty string states
 that plainly.
 
-**`"health_cmd": null`.** With no health command the Healthcheck stage falls
-back to `systemctl is-active`. Adding one makes the stage poll podman's own
+**`"health_cmd": null`.** With no health command the Healthcheck stage only
+requires the service to stay up for 10 seconds without restarting. Adding one makes the stage poll podman's own
 healthcheck instead — needed if you add a `route`, which kuadrat requires a
 health command for.
 
-**No `route`.** The app is published on 7654 directly. Add one to put it behind
-Caddy with automatic TLS:
+**`"ports": ["127.0.0.1:7654:7654"]`.** Published on loopback only, which is all
+Caddy needs. A bare `7654:7654` listens on every interface, reachable without TLS.
+
+**No `route`.** Add one, with a `health_cmd`, to put the app behind Caddy with
+automatic TLS:
 
 ```bash
 sudo ./target/release/kuadrat deploy hello examples/hello-py --route example.com:7654

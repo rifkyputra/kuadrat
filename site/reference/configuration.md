@@ -47,7 +47,7 @@ omitted for compatibility with older specs. Nullable fields accept `null`.
 | `ports` | string array | Podman publish mappings, e.g. `"127.0.0.1:3000:3000"`. |
 | `volumes` | string array | Host/container mounts, e.g. `"/srv/data:/data"`. |
 | `secrets` | string array | Names of existing Podman secrets, never their values. |
-| `memory_max` | string or null | systemd memory limit, e.g. `"256M"`. |
+| `memory_max` | string or null | systemd memory limit: `"256M"`, `"1.5G"` or `"50%"` of physical memory. Suffixes are uppercase; `"256m"` is rejected. |
 | `health_cmd` | string or null | In-container health command; required when a route exists. |
 | `restart_policy` | string | Exactly `"Always"`, `"OnFailure"` or `"No"`. |
 | `route` | object or null | `{ "domain": "app.example.com", "port": 3000 }`; requires Caddy. |

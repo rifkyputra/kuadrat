@@ -35,3 +35,23 @@ jobs:
       # root — so a plain Ubuntu runner is enough.
       - name: Run tests
         run: cargo test --all
+
+  # The unit tests script podman and systemctl; this runs the real ones, as
+  # root, on Podman 4.9 and systemd 255.
+  acceptance:
+    name: acceptance (Podman + systemd)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Run every acceptance script
+        run: sudo bash scripts/verify-all.sh

@@ -193,7 +193,8 @@ sudo kuadrat deploy worker ~/apps/worker
 
 That runs Detect → Build → Secrets → Apply → Route → Healthcheck. It prints the outcome and
 **exits non-zero on anything but `Done`**, so CI can gate on it. With `route: null` the Route stage
-is a no-op and Caddy is never called; the healthcheck falls back to `systemctl is-active`.
+is a no-op and Caddy is never called; with no `health_cmd`, the
+service must instead stay up for 10 seconds without restarting.
 
 Then:
 
@@ -211,7 +212,10 @@ can never collide with a hand-written `worker.container` or the host's own `work
 **Where the spec comes from**, in order: `kuadrat.json` in the repo → the spec stored from the app's
 last deploy → error. The `app` argument always wins over the spec's `name` field, and `--route`
 always wins over the spec's `route`. So a redeploy after an edit is just `kuadrat deploy worker
-~/apps/worker` again; the image is rebuilt and tagged `localhost/kuadrat-worker:<git-sha>`.
+~/apps/worker` again; the image is rebuilt and tagged
+`localhost/kuadrat-worker:<git-sha>-<image-id>`. The app restarts when its image, its spec or the
+value of one of its secrets changed, and keeps running untouched when none did. After a successful
+deploy, all but the app's three newest images are removed; one in use never is.
 
 ### Routing an app
 
@@ -293,7 +297,7 @@ marker, and a foreign file at a target path is refused, never clobbered.
 | `ports` | string[] | `"host:container"` |
 | `volumes` | string[] | `"host:container"` |
 | `secrets` | string[] | podman secret **names** only |
-| `memory_max` | string \| null | e.g. `"256M"` |
+| `memory_max` | string \| null | a systemd size: `"256M"`, `"1.5G"`, `"50%"` of RAM. Suffixes are uppercase; `"256m"` is rejected |
 | `health_cmd` | string \| null | **required** when `route` is set |
 | `restart_policy` | `"Always"` \| `"OnFailure"` \| `"No"` | |
 | `route` | `{domain, port}` \| null | needs Caddy |

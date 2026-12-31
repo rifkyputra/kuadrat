@@ -205,6 +205,11 @@ different → `daemon-reload` then `restart`.
 This also gives idempotence for free: same path, same commit, same spec → byte-identical unit →
 nothing restarts.
 
+> **Superseded 2026-12-31.** The next paragraph understated the problem: the same tag meant a
+> byte-identical unit, so Apply ran `start` and the old container kept running behind a `Done`. The
+> same happened after a base-image update or a rotated secret. The deployed tag now ends in the image
+> ID (`<sha>-<id>`), and the unit records each secret's version, so either change restarts the app.
+
 **A dirty working tree produces the same tag as a clean one at that commit.** Detect reads
 `git rev-parse HEAD` and does not inspect `git status`, so uncommitted edits are built into an image
 tagged as if they were the commit. Acceptable for a single-host tool where the operator controls the
