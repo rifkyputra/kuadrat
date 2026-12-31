@@ -138,11 +138,16 @@ should be built on the same ownership check rather than a second one.
 
 ## Injection family (same root as C2)
 
-`WorkloadSpec::validate()` rejects `\n` and `\r` in every rendered field, closing directive
-injection. It does **not** escape `%`. Quadlet copies `Exec=` into the generated `ExecStart=`, where
-systemd expands specifiers (`%H`, `%i`, …); the same applies to `Environment=`. A literal `%` needs
-`%%`. Pre-existing, narrower than C2, and unchanged by the fix wave — but it is the residual of the
-same family and should be closed when secrets handling lands.
+**Closed 2026-12-31.** `WorkloadSpec::validate()` rejects `\n` and `\r` in every rendered field, and
+the renderer now escapes `%` as `%%` in every free-form one, so systemd no longer expands a specifier
+inside a name, an image, a port, a secret name or a health command such as `curl -w '%{http_code}'`.
+
+`MemoryMax=` is the one exception, because `50%` there means half of physical memory. It is validated
+instead: systemd silently ignores a size it cannot parse (`256m`, `512MB`) and runs the app without a
+limit, so `validate()` now rejects those.
+
+`no_bare_percent_survives_in_any_rendered_unit` puts a `%` in every field, so a field added later
+without escaping fails that test.
 
 ## Smaller items
 

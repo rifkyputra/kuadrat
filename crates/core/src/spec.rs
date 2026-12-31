@@ -115,6 +115,9 @@ impl WorkloadSpec {
         }
         if let Some(memory) = &self.memory_max {
             single_line("memory_max", memory)?;
+            if !is_memory_size(memory) {
+                bail!("memory_max is not a size systemd accepts (e.g. 512M, 1.5G, 50%, infinity)");
+            }
         }
         if let Some(health) = &self.health_cmd {
             single_line("health_cmd", health)?;
@@ -169,6 +172,31 @@ fn single_line(field: &str, value: &str) -> Result<()> {
         bail!("{field} contains a line break, which would inject Quadlet directives");
     }
     Ok(())
+}
+
+/// Whether systemd takes `value` as a `MemoryMax=`. It has to be checked here:
+/// systemd ignores a value it cannot parse (`256m`, `512MB`) and runs the app
+/// with no memory limit at all.
+fn is_memory_size(value: &str) -> bool {
+    if value == "infinity" {
+        return true;
+    }
+    let (number, percent) = match value.strip_suffix('%') {
+        Some(number) => (number, true),
+        None => (
+            value
+                .strip_suffix(['B', 'K', 'M', 'G', 'T', 'P', 'E'])
+                .unwrap_or(value),
+            false,
+        ),
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) {
+        return false;
+    }
+    let amount: f64 = number.parse().unwrap_or(0.0);
+    amount > 0.0 && (!percent || (amount <= 100.0 && fraction.len() <= 2))
 }
 
 /// Lowercase, collapse separators to `-`, drop anything else.
@@ -250,6 +278,29 @@ mod tests_tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both lists were checked against systemd 255: it applies every value in
+    /// the first and silently drops every value in the second.
+    #[test]
+    fn memory_max_accepts_only_what_systemd_applies() {
+        let with = |v: &str| WorkloadSpec {
+            memory_max: Some(v.into()),
+            ..WorkloadSpec::new("web", "alpine")
+        };
+        for good in [
+            "512M", "1.5G", "512B", "1P", "1024", "50%", "12.5%", "infinity",
+        ] {
+            with(good)
+                .validate()
+                .unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+        for bad in [
+            "256m", "512MB", "512MiB", "1X", "", "0", "150%", "12.345%", "50%h",
+        ] {
+            let err = with(bad).validate().expect_err(bad).to_string();
+            assert!(err.starts_with("memory_max is not a size"), "{bad}: {err}");
+        }
+    }
 
     #[test]
     fn slug_lowercases_and_replaces_separators() {

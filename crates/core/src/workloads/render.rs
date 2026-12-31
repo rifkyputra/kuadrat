@@ -22,6 +22,10 @@ pub fn container_name(spec: &WorkloadSpec) -> String {
 }
 
 /// Escape a literal `%` so systemd/Quadlet does not treat it as a specifier.
+///
+/// Every free-form value goes through this. `MemoryMax=` is the one exception:
+/// there `50%` is a percentage of physical memory, so `validate()` restricts
+/// the field to sizes systemd understands instead.
 fn escape_percent(s: &str) -> String {
     s.replace('%', "%%")
 }
@@ -62,13 +66,16 @@ pub fn render(spec: &WorkloadSpec) -> Result<String> {
     out.push('\n');
 
     out.push_str("[Unit]\n");
-    out.push_str(&format!("Description=kuadrat workload {}\n\n", spec.name));
+    out.push_str(&format!(
+        "Description=kuadrat workload {}\n\n",
+        escape_percent(&spec.name)
+    ));
 
     out.push_str("[Container]\n");
-    out.push_str(&format!("Image={}\n", spec.image));
+    out.push_str(&format!("Image={}\n", escape_percent(&spec.image)));
     out.push_str(&format!("ContainerName={}\n", container_name(spec)));
     for port in &spec.ports {
-        out.push_str(&format!("PublishPort={port}\n"));
+        out.push_str(&format!("PublishPort={}\n", escape_percent(port)));
     }
     for volume in &spec.volumes {
         out.push_str(&format!("Volume={}\n", escape_percent(volume)));
@@ -80,10 +87,10 @@ pub fn render(spec: &WorkloadSpec) -> Result<String> {
         out.push_str(&format!("Environment={}\n", quote_word(&assignment)));
     }
     for secret in &spec.secrets {
-        out.push_str(&format!("Secret={secret}\n"));
+        out.push_str(&format!("Secret={}\n", escape_percent(secret)));
     }
     if let Some(health) = &spec.health_cmd {
-        out.push_str(&format!("HealthCmd={health}\n"));
+        out.push_str(&format!("HealthCmd={}\n", escape_percent(health)));
         // Keep podman's own limit in step with kuadrat's per-attempt timeout
         // (deploy::health), so a hanging health command is cut off at the
         // same point on both sides rather than podman's default governing.
@@ -141,11 +148,11 @@ pub fn render_task(spec: &WorkloadSpec, task: &ScheduledTask) -> Result<String> 
     out.push_str(&format!(
         "Description=kuadrat task {} for {}\n\n",
         slug(&task.name),
-        spec.name
+        escape_percent(&spec.name)
     ));
 
     out.push_str("[Container]\n");
-    out.push_str(&format!("Image={}\n", spec.image));
+    out.push_str(&format!("Image={}\n", escape_percent(&spec.image)));
     out.push_str(&format!(
         "ContainerName={}\n",
         task_unit_name(&spec.name, &task.name)
@@ -155,7 +162,7 @@ pub fn render_task(spec: &WorkloadSpec, task: &ScheduledTask) -> Result<String> 
         out.push_str(&format!("Environment={}\n", quote_word(&assignment)));
     }
     for secret in &spec.secrets {
-        out.push_str(&format!("Secret={secret}\n"));
+        out.push_str(&format!("Secret={}\n", escape_percent(secret)));
     }
     let argv: Vec<String> = task
         .command
@@ -182,7 +189,7 @@ pub fn render_timer(spec: &WorkloadSpec, task: &ScheduledTask) -> Result<String>
     out.push_str(&format!(
         "Description=kuadrat timer {} for {}\n\n",
         slug(&task.name),
-        spec.name
+        escape_percent(&spec.name)
     ));
     out.push_str("[Timer]\n");
     out.push_str(&format!("OnCalendar={}\n", escape_percent(&task.schedule)));
@@ -254,7 +261,7 @@ mod tests_tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{RestartPolicy, WorkloadSpec};
+    use crate::spec::{RestartPolicy, ScheduledTask, WorkloadSpec};
 
     #[test]
     fn renders_minimal_spec() {
@@ -415,6 +422,47 @@ mod tests {
         spec.command = Some(vec!["printf".into(), "100%".into()]);
         let unit = render(&spec).expect("render");
         assert!(unit.contains("100%%"), "unit was:\n{unit}");
+    }
+
+    #[test]
+    fn a_percent_in_a_health_cmd_is_escaped() {
+        let mut spec = WorkloadSpec::new("web", "alpine");
+        spec.health_cmd = Some("curl -w '%{http_code}' http://127.0.0.1:8080/".into());
+        let unit = render(&spec).expect("render");
+        assert!(
+            unit.contains("HealthCmd=curl -w '%%{http_code}' http://127.0.0.1:8080/\n"),
+            "unit was:\n{unit}"
+        );
+    }
+
+    /// Covers every free-form field at once, so a field added later without
+    /// escaping fails here.
+    #[test]
+    fn no_bare_percent_survives_in_any_rendered_unit() {
+        let task = ScheduledTask {
+            name: "%t".into(),
+            schedule: "%c".into(),
+            command: vec!["%x".into()],
+        };
+        let mut spec = WorkloadSpec::new("100%h app", "img%i");
+        spec.ports = vec!["%p:80".into()];
+        spec.volumes = vec!["/%v:/v".into()];
+        spec.env = vec![("K%k".into(), "%e".into())];
+        spec.secrets = vec!["%s".into()];
+        spec.health_cmd = Some("%h".into());
+        spec.command = Some(vec!["%a".into()]);
+        spec.memory_max = Some("50%".into());
+        spec.tasks = vec![task.clone()];
+
+        let unit = render(&spec).expect("render");
+        assert!(unit.contains("\nMemoryMax=50%\n"), "unit was:\n{unit}");
+        for text in [
+            unit.replace("MemoryMax=50%\n", ""),
+            render_task(&spec, &task).expect("render"),
+            render_timer(&spec, &task).expect("render"),
+        ] {
+            assert!(!text.replace("%%", "").contains('%'), "unit was:\n{text}");
+        }
     }
 
     #[test]

@@ -296,7 +296,7 @@ marker, and a foreign file at a target path is refused, never clobbered.
 | `ports` | string[] | `"host:container"` |
 | `volumes` | string[] | `"host:container"` |
 | `secrets` | string[] | podman secret **names** only |
-| `memory_max` | string \| null | e.g. `"256M"` |
+| `memory_max` | string \| null | a systemd size: `"256M"`, `"1.5G"`, `"50%"` of RAM. Suffixes are uppercase; `"256m"` is rejected |
 | `health_cmd` | string \| null | **required** when `route` is set |
 | `restart_policy` | `"Always"` \| `"OnFailure"` \| `"No"` | |
 | `route` | `{domain, port}` \| null | needs Caddy |

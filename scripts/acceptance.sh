@@ -93,7 +93,21 @@ else
 fi
 rm -f /tmp/kuadrat-inject-spec.json
 
-step "7. remove"
+step "7. A % reaches podman and systemd as written"
+PCT=kuadrat-100h-pct
+cat > /tmp/kuadrat-pct-spec.json <<'EOF'
+{"name":"100%h pct","image":"docker.io/library/alpine:3","command":["sleep","3600"],"env":[],"ports":[],
+ "volumes":[],"secrets":[],"memory_max":null,"health_cmd":"echo '%{http_code}' %H","restart_policy":"Always"}
+EOF
+"$BIN" apply /tmp/kuadrat-pct-spec.json >/dev/null 2>&1
+podman inspect --format '{{.Config.Healthcheck.Test}}' "$PCT" 2>/dev/null | grep -qF "echo '%{http_code}' %H" \
+  && ok "health_cmd kept its %" || bad "health_cmd was: $(podman inspect --format '{{.Config.Healthcheck.Test}}' "$PCT" 2>&1)"
+[ "$(systemctl show -p Description --value "$PCT")" = "kuadrat workload 100%h pct" ] \
+  && ok "the description kept its %" || bad "description was: $(systemctl show -p Description --value "$PCT")"
+"$BIN" remove "100%h pct" >/dev/null 2>&1
+rm -f /tmp/kuadrat-pct-spec.json
+
+step "8. remove"
 "$BIN" remove "$NAME"; rc=$?
 [ $rc -eq 0 ] && ok "remove exited 0" || bad "remove exited $rc"
 [ ! -f "$UNIT_FILE" ] && ok "unit file gone" || bad "unit file still present"
