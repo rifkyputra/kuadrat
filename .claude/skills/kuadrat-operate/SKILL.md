@@ -17,7 +17,7 @@ Workload `api` becomes:
 
 - systemd unit **`kuadrat-api.service`** — never bare `api.service`
 - Quadlet file `kuadrat-api.container`
-- image `localhost/kuadrat-api:<git-sha>` — tagged by the build
+- image `localhost/kuadrat-api:<git-sha>-<image-id>` — tagged by the build
 
 The `kuadrat-` prefix is both the collision guard and the ownership signal. `<slug>` is derived from the name: lowercased, alphanumerics kept, spaces/`-`/`_` collapsed to single dashes, everything else dropped — `My_App v2` → `my-app-v2`.
 
@@ -84,7 +84,7 @@ Specs carry secret **names** only; values live in `podman secret` and pass via s
 printf '%s' "$TOKEN" | sudo kuadrat secret set api-token
 ```
 
-A missing named secret fails the deploy up front, before anything touches the host. Secrets resolve at container creation, so a changed value takes effect on the next `systemctl restart kuadrat-<slug>` or redeploy. To detach a secret from one workload, remove it from that spec's `secrets` and redeploy — `secret rm` deletes the value for every workload using it.
+A missing named secret fails the deploy up front, before anything touches the host. Secrets resolve at container creation, so a changed value takes effect on the next `systemctl restart kuadrat-<slug>` or redeploy (a redeploy restarts the app when its image, spec or a secret's value changed, and only then). To detach a secret from one workload, remove it from that spec's `secrets` and redeploy — `secret rm` deletes the value for every workload using it.
 
 ## The kuadrat daemon itself
 
@@ -118,7 +118,7 @@ and gets **six tools** — `list_apps`, `get_app`, `deploy`, `get_deploy`, `tail
 | `systemctl status api` | the unit is `kuadrat-api.service` |
 | editing the `.container` file or adding drop-ins | derived artifact — reverted next deploy; edit the spec, redeploy |
 | commit + push expecting a deploy | kuadrat never clones; run `kuadrat deploy` on the host |
-| setting spec `image` to change the tag | ignored on deploy; the build tags from the git sha |
+| setting spec `image` to change the tag | ignored on deploy; the build tags from the git sha and image ID |
 | `QUADLET_UNIT_DIRS` or user units for dry runs | use `--root <dir>` |
 | curling the daemon from another machine | loopback only; SSH tunnel |
 | treating `RolledBack` as the emergency | rollback worked; `Failed` is the one needing a human |

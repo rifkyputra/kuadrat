@@ -20,13 +20,16 @@ supervises the running workload after deployment.
 sudo kuadrat deploy myapp /srv/myapp
 ```
 
-The image is tagged `localhost/kuadrat-myapp:<git-sha>`. The spec comes from
+The image is tagged `localhost/kuadrat-myapp:<git-sha>-<image-id>`. The spec comes from
 `kuadrat.json` in that directory, falling back to the stored spec from the last
 deploy. With neither, the deploy fails. The app argument overrides `name`, the build
 sets `image`, and `--route` overrides a route in the spec.
 
-Use a committed, intentional checkout. The commit-based image tag is not a guarantee
-that uncommitted working-tree changes were absent from the build context.
+A redeploy restarts the app when its image, its spec or the value of one of its
+secrets changed. If none did, the running container is left alone.
+
+Use a committed, intentional checkout. Uncommitted changes are built and deployed
+too; the image ID in the tag then differs, but the commit in it does not say so.
 
 ## Route a domain
 
@@ -71,8 +74,9 @@ sudo kuadrat deploy hello /srv/kuadrat/examples/hello-py --route hello.example.c
 ```
 
 Caddy handles TLS for the configured domain. With `route: null`, Kuadrat skips
-routing and does not call Caddy. With `health_cmd: null`, the health stage checks
-whether systemd considers the service active; that is not an application-level test.
+routing and does not call Caddy. With `health_cmd: null`, the health stage requires
+the service to stay up for 10 seconds without restarting; that catches an app that
+crashes on start, but it is not an application-level test.
 
 ## Understand outcomes
 

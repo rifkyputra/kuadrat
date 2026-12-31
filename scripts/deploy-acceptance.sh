@@ -10,6 +10,7 @@ BIN=/home/kyy/devbox/kuadrat/target/release/kuadrat
 APP=g4bdemo
 SLUG=g4bdemo
 UNIT=kuadrat-${SLUG}
+SECRET=g4bdemo-secret
 WORK=$(mktemp -d)
 
 pass=0; fail=0
@@ -17,6 +18,7 @@ ok()  { echo "  PASS  $1"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
 cleanup() {
   "$BIN" remove "$APP" >/dev/null 2>&1
+  podman secret rm "$SECRET" >/dev/null 2>&1
   rm -rf "$WORK"
   systemctl daemon-reload
 }
@@ -32,11 +34,14 @@ echo "podman : $(podman --version 2>/dev/null || echo MISSING)"
 mkdir -p "$WORK/$APP"
 cat > "$WORK/$APP/Containerfile" <<'EOF'
 FROM docker.io/library/alpine:3
+COPY content /content
 CMD ["sh", "-c", "echo v1 up; sleep 3600"]
 EOF
+echo one > "$WORK/$APP/content"
+printf one | "$BIN" secret set "$SECRET" >/dev/null
 cat > "$WORK/$APP/kuadrat.json" <<'EOF'
 {"name":"g4bdemo","image":"","command":null,"env":[],"ports":[],"volumes":[],
- "secrets":[],"memory_max":"128M","health_cmd":null,"restart_policy":"Always","route":null}
+ "secrets":["g4bdemo-secret"],"memory_max":"128M","health_cmd":null,"restart_policy":"Always","route":null}
 EOF
 git -C "$WORK/$APP" init -q
 git -C "$WORK/$APP" -c user.email=t@t -c user.name=t add -A
@@ -46,6 +51,28 @@ echo "== deploy v1"
 OUT=$("$BIN" deploy "$APP" "$WORK/$APP" 2>&1); echo "$OUT"
 echo "$OUT" | grep -q 'Done' && ok "deploy v1 -> Done" || bad "deploy v1 did not reach Done"
 systemctl is-active --quiet "$UNIT" && ok "v1 unit active" || bad "v1 unit not active"
+
+echo "== redeploy with nothing changed leaves the container alone"
+CID=$(podman inspect --format '{{.Id}}' "$UNIT")
+"$BIN" deploy "$APP" "$WORK/$APP" 2>&1 | grep -q 'Done' && ok "unchanged redeploy -> Done" || bad "unchanged redeploy did not reach Done"
+[ "$(podman inspect --format '{{.Id}}' "$UNIT")" = "$CID" ] && ok "same container still running" || bad "an unchanged redeploy replaced the container"
+
+echo "== a change that leaves the commit alone still reaches the container"
+echo two > "$WORK/$APP/content"
+"$BIN" deploy "$APP" "$WORK/$APP" 2>&1 | grep -q 'Done' && ok "uncommitted edit -> Done" || bad "uncommitted edit did not reach Done"
+[ "$(podman exec "$UNIT" cat /content)" = two ] && ok "the new file is running" || bad "Done, but the old image is still running"
+printf two | "$BIN" secret set "$SECRET" >/dev/null
+"$BIN" deploy "$APP" "$WORK/$APP" 2>&1 | grep -q 'Done' && ok "rotated secret -> Done" || bad "rotated secret did not reach Done"
+[ "$(podman exec "$UNIT" cat "/run/secrets/$SECRET")" = two ] && ok "the new secret is in use" || bad "Done, but the old secret is still in use"
+
+echo "== an app that crashes after start is rolled back"
+GOOD=$(podman inspect --format '{{.Image}}' "$UNIT")
+cp "$WORK/$APP/Containerfile" "$WORK/Containerfile.good"
+sed -i 's/sleep 3600/sleep 3; exit 1/' "$WORK/$APP/Containerfile"
+OUTC=$("$BIN" deploy "$APP" "$WORK/$APP" 2>&1); echo "$OUTC"
+echo "$OUTC" | grep -q 'RolledBack' && ok "crash loop -> RolledBack" || bad "crash loop was not rolled back"
+[ "$(podman inspect --format '{{.Image}}' "$UNIT")" = "$GOOD" ] && ok "the previous image is running again" || bad "rollback did not restore the previous image"
+cp "$WORK/Containerfile.good" "$WORK/$APP/Containerfile"
 
 echo "== deploy a broken commit (bad Containerfile) and expect rollback"
 cat > "$WORK/$APP/Containerfile" <<'EOF'

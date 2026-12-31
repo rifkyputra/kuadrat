@@ -74,7 +74,7 @@ port, change the example's `ports` to `["127.0.0.1:7654:7654"]` before deploymen
 :::
 
 The example has no route and no health command. Its deployment health check is
-`systemctl is-active`, not application readiness. [Add a health command before routing it](./deployments.md#route-a-domain).
+that the service stays up for 10 seconds without restarting, not application readiness. [Add a health command before routing it](./deployments.md#route-a-domain).
 
 ## Open the console
 

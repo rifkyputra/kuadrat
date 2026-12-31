@@ -113,6 +113,17 @@ pub fn render(spec: &WorkloadSpec) -> Result<String> {
     Ok(out)
 }
 
+/// Record which secret values a unit was started with, as comments under the
+/// managed marker. Comments change nothing for systemd, but they make a rotated
+/// secret a changed unit, which is what Apply restarts on.
+pub fn with_secret_versions(unit: &str, versions: &[String]) -> String {
+    let lines: String = versions
+        .iter()
+        .map(|v| format!("# kuadrat-secret: {v}\n"))
+        .collect();
+    unit.replacen('\n', &format!("\n{lines}"), 1)
+}
+
 /// Render one scheduled task as a Quadlet oneshot `.container`. Pure — no I/O.
 ///
 /// The task gets the app's image, env, and secrets and its own `Exec` —

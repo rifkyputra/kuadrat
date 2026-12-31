@@ -1,6 +1,6 @@
 //! The healthcheck stage. A workload with a `health_cmd` is polled via
 //! `podman healthcheck run` until healthy or a wall-clock budget elapses; one
-//! without falls back to `systemctl is-active`.
+//! without must stay up under systemd, with no restart, for [`STABLE_WINDOW`].
 //!
 //! The budget is expressed in time, not attempt count: `LocalExecutor::run`
 //! has no timeout of its own, so an attempt count alone puts no bound on how
@@ -20,27 +20,91 @@ use crate::workloads::render::HEALTH_ATTEMPT_TIMEOUT;
 /// ceiling the old 30 attempts x 2s interval implied.
 const HEALTH_BUDGET: Duration = Duration::from_secs(60);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(2);
+/// How long a workload with no `health_cmd` must stay up without restarting. A
+/// container unit is `active` the moment its process starts, so one look right
+/// after `start` passes an app that is about to crash.
+const STABLE_WINDOW: Duration = Duration::from_secs(10);
 
 /// Wait for a freshly-applied workload to be healthy. Uses the container's
-/// podman healthcheck when the spec defines one, else `systemctl is-active`.
+/// podman healthcheck when the spec defines one, else requires it to stay up.
 pub async fn healthcheck(exec: &dyn Executor, spec: &WorkloadSpec) -> Result<()> {
     let slug = spec.slug();
     let container = format!("kuadrat-{slug}");
     if spec.health_cmd.is_some() {
         poll_health(exec, &container, HEALTH_BUDGET, HEALTH_INTERVAL).await
     } else {
-        let out = exec
-            .run("systemctl", &["is-active".to_string(), container.clone()])
-            .await?;
-        if out.stdout.trim() == "active" {
-            Ok(())
-        } else {
+        wait_stable(
+            exec,
+            &container,
+            STABLE_WINDOW,
+            HEALTH_BUDGET,
+            HEALTH_INTERVAL,
+        )
+        .await
+    }
+}
+
+/// Wait until `unit` has been active, with an unchanged restart count, for
+/// `window`. A restart begins the window again rather than failing the stage:
+/// an app that exits once while its database comes up and then stays up is
+/// fine, one that keeps crashing runs out of `budget`. A unit systemd has given
+/// up on fails at once.
+async fn wait_stable(
+    exec: &dyn Executor,
+    unit: &str,
+    window: Duration,
+    budget: Duration,
+    interval: Duration,
+) -> Result<()> {
+    let start = tokio::time::Instant::now();
+    let mut stable: Option<(tokio::time::Instant, String)> = None;
+    loop {
+        let (state, restarts) = service_state(exec, unit).await?;
+        match (state.as_str(), &stable) {
+            ("active", Some((since, seen))) if *seen == restarts => {
+                if since.elapsed() >= window {
+                    return Ok(());
+                }
+            }
+            ("active", _) => stable = Some((tokio::time::Instant::now(), restarts)),
+            ("inactive" | "failed", _) => {
+                bail!("{unit} is not active after start (state: {state})")
+            }
+            _ => stable = None,
+        }
+        if start.elapsed() >= budget {
             bail!(
-                "{container} is not active after start (is-active: {})",
-                out.stdout.trim()
+                "{unit} did not stay up for {}s without restarting (state: {state})",
+                window.as_secs()
             );
         }
+        tokio::time::sleep(interval).await;
     }
+}
+
+/// A unit's `ActiveState` and `NRestarts`, as systemd prints them.
+async fn service_state(exec: &dyn Executor, unit: &str) -> Result<(String, String)> {
+    let out = exec
+        .run(
+            "systemctl",
+            &[
+                "show".to_string(),
+                "--property=ActiveState,NRestarts".to_string(),
+                unit.to_string(),
+            ],
+        )
+        .await?;
+    if !out.success() {
+        bail!("systemctl show {unit} failed: {}", out.stderr.trim());
+    }
+    let property = |key: &str| {
+        out.stdout
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok((property("ActiveState"), property("NRestarts")))
 }
 
 /// Poll `podman healthcheck run <container>` until it succeeds or `budget`
@@ -211,30 +275,66 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn healthcheck_without_a_health_cmd_uses_is_active() {
-        let spec = WorkloadSpec::new("worker", "alpine"); // no health_cmd
-        let exec = FakeExecutor::new();
-        exec.expect_call(
-            "systemctl",
-            &["is-active", "kuadrat-worker"],
-            out(0, "active\n"),
-        );
+    /// Reports a unit whose app has run for `uptime` before crashing, over and
+    /// over, up to `crashes` times. After that it stays up.
+    struct CrashingUnit {
+        started: tokio::time::Instant,
+        uptime: Duration,
+        crashes: u64,
+    }
 
-        healthcheck(&exec, &spec).await.expect("active");
+    #[async_trait::async_trait]
+    impl Executor for CrashingUnit {
+        async fn run(&self, program: &str, args: &[String]) -> anyhow::Result<CommandOutput> {
+            assert_eq!((program, args[0].as_str()), ("systemctl", "show"));
+            let elapsed = self.started.elapsed().as_millis() / self.uptime.as_millis();
+            let restarts = (elapsed as u64).min(self.crashes);
+            Ok(out(
+                0,
+                &format!("NRestarts={restarts}\nActiveState=active\n"),
+            ))
+        }
+    }
+
+    fn crashing(crashes: u64) -> CrashingUnit {
+        CrashingUnit {
+            started: tokio::time::Instant::now(),
+            uptime: Duration::from_secs(3),
+            crashes,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_health_cmd_a_service_that_stays_up_is_healthy() {
+        let exec = crashing(0);
+        let spec = WorkloadSpec::new("worker", "alpine");
+        healthcheck(&exec, &spec).await.expect("stable");
+        assert!(exec.started.elapsed() >= STABLE_WINDOW);
+    }
+
+    /// The bug this pins: the unit reads `active` at every look, because
+    /// systemd has restarted it each time.
+    #[tokio::test(start_paused = true)]
+    async fn without_a_health_cmd_a_crash_loop_is_not_healthy() {
+        let spec = WorkloadSpec::new("worker", "alpine");
+        let err = healthcheck(&crashing(u64::MAX), &spec).await.unwrap_err();
+        assert!(err.to_string().contains("without restarting"), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_health_cmd_one_early_crash_is_forgiven() {
+        let spec = WorkloadSpec::new("worker", "alpine");
+        healthcheck(&crashing(1), &spec).await.expect("settled");
     }
 
     #[tokio::test]
-    async fn healthcheck_without_a_health_cmd_bails_when_inactive() {
+    async fn without_a_health_cmd_a_failed_unit_fails_at_once() {
         let spec = WorkloadSpec::new("worker", "alpine");
         let exec = FakeExecutor::new();
-        exec.expect_call(
-            "systemctl",
-            &["is-active", "kuadrat-worker"],
-            out(3, "failed\n"),
-        );
+        exec.expect("systemctl", out(0, "NRestarts=5\nActiveState=failed\n"));
 
         let err = healthcheck(&exec, &spec).await.unwrap_err();
-        assert!(err.to_string().contains("active"), "message was: {err}");
+        assert!(err.to_string().contains("not active"), "message was: {err}");
+        assert_eq!(exec.calls().len(), 1);
     }
 }

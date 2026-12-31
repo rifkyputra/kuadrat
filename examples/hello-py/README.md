@@ -49,12 +49,12 @@ every restart. With the handler the container stops in well under a second,
 measured at 0.29 s.
 
 **`"image": ""`** in `kuadrat.json`. The deploy loop overwrites it with the
-image it just built, tagged by commit (`run.rs` sets `spec.image` after the
+image it just built, tagged by commit and image ID (`run.rs` sets `spec.image` after the
 Build stage). Anything you put there is discarded, so the empty string states
 that plainly.
 
-**`"health_cmd": null`.** With no health command the Healthcheck stage falls
-back to `systemctl is-active`. Adding one makes the stage poll podman's own
+**`"health_cmd": null`.** With no health command the Healthcheck stage only
+requires the service to stay up for 10 seconds without restarting. Adding one makes the stage poll podman's own
 healthcheck instead — needed if you add a `route`, which kuadrat requires a
 health command for.
 

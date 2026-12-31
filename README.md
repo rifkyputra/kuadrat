@@ -193,7 +193,8 @@ sudo kuadrat deploy worker ~/apps/worker
 
 That runs Detect → Build → Secrets → Apply → Route → Healthcheck. It prints the outcome and
 **exits non-zero on anything but `Done`**, so CI can gate on it. With `route: null` the Route stage
-is a no-op and Caddy is never called; the healthcheck falls back to `systemctl is-active`.
+is a no-op and Caddy is never called; with no `health_cmd`, the
+service must instead stay up for 10 seconds without restarting.
 
 Then:
 
@@ -211,7 +212,9 @@ can never collide with a hand-written `worker.container` or the host's own `work
 **Where the spec comes from**, in order: `kuadrat.json` in the repo → the spec stored from the app's
 last deploy → error. The `app` argument always wins over the spec's `name` field, and `--route`
 always wins over the spec's `route`. So a redeploy after an edit is just `kuadrat deploy worker
-~/apps/worker` again; the image is rebuilt and tagged `localhost/kuadrat-worker:<git-sha>`.
+~/apps/worker` again; the image is rebuilt and tagged
+`localhost/kuadrat-worker:<git-sha>-<image-id>`. The app restarts when its image, its spec or the
+value of one of its secrets changed, and keeps running untouched when none did.
 
 ### Routing an app
 
