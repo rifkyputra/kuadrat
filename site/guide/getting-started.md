@@ -68,9 +68,8 @@ serve `/healthz` on port 7654. A failed deploy exits non-zero; inspect its outco
 before retrying.
 
 ::: warning Published port
-The example publishes `7654:7654`, which can be reachable on the host's network
-interfaces. Use a test host and appropriate firewall rules. For a loopback-only
-port, change the example's `ports` to `["127.0.0.1:7654:7654"]` before deployment.
+The example publishes `127.0.0.1:7654:7654`, so only the host itself can reach it.
+Without the address, `7654:7654` listens on every network interface and bypasses Caddy.
 :::
 
 The example has no route and no health command. Its deployment health check is

@@ -58,8 +58,11 @@ requires the service to stay up for 10 seconds without restarting. Adding one ma
 healthcheck instead — needed if you add a `route`, which kuadrat requires a
 health command for.
 
-**No `route`.** The app is published on 7654 directly. Add one to put it behind
-Caddy with automatic TLS:
+**`"ports": ["127.0.0.1:7654:7654"]`.** Published on loopback only, which is all
+Caddy needs. A bare `7654:7654` listens on every interface, reachable without TLS.
+
+**No `route`.** Add one, with a `health_cmd`, to put the app behind Caddy with
+automatic TLS:
 
 ```bash
 sudo ./target/release/kuadrat deploy hello examples/hello-py --route example.com:7654

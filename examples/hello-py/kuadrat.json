@@ -5,7 +5,7 @@
   "env": [
     ["GREETING", "hello from kuadrat"]
   ],
-  "ports": ["7654:7654"],
+  "ports": ["127.0.0.1:7654:7654"],
   "volumes": [],
   "secrets": [],
   "memory_max": "128M",

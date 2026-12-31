@@ -39,8 +39,8 @@ sudo systemctl daemon-reload
 sudo systemctl restart kuadrat
 ```
 
-`KUADRAT_HOOK_SECRET` can supply the value directly, but the file form is preferable
-and takes precedence. Without a configured secret the hook routes return 404.
+`KUADRAT_HOOK_SECRET` can supply the value directly, and wins if both are set. Prefer
+the file: `systemctl show` reveals an `Environment=` value to any local user. Without a configured secret the hook routes return 404.
 
 ### Expose only the hooks
 

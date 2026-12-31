@@ -69,8 +69,8 @@ enum Command {
     Reconcile,
     /// Run the HTTP daemon: the API, the pages, and the event stream
     Serve {
-        /// Address to listen on. Loopback only — the daemon has no
-        /// authentication, so it refuses to bind anything else. Reach it
+        /// Address to listen on. Loopback only: the API token travels in
+        /// plain HTTP, so the daemon refuses to bind anything else. Reach it
         /// remotely with an SSH tunnel or a VPN.
         #[arg(long, default_value_t = args::default_listen())]
         listen: std::net::SocketAddr,
