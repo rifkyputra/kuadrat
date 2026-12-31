@@ -6,7 +6,7 @@
 
 set -uo pipefail
 
-BIN=/home/kyy/devbox/kuadrat/target/release/kuadrat
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/release/kuadrat
 APP=g4bdemo
 SLUG=g4bdemo
 UNIT=kuadrat-${SLUG}

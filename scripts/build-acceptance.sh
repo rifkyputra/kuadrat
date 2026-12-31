@@ -5,7 +5,7 @@
 
 set -uo pipefail
 
-BIN=/home/kyy/devbox/kuadrat/target/release/kuadrat
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/release/kuadrat
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 APP=g2demo
@@ -34,20 +34,23 @@ git -C "$WORK/$APP" -c user.email=t@t -c user.name=t add -A
 git -C "$WORK/$APP" -c user.email=t@t -c user.name=t commit -qm "init"
 SHA=$(git -C "$WORK/$APP" rev-parse HEAD)
 
+# The deployed tag is the commit plus the first 12 characters of the image ID.
+expected() { echo "${IMAGE}:${SHA}-$(podman image inspect --format '{{.Id}}' "${IMAGE}:${SHA}" | sed 's/^sha256://' | cut -c1-12)"; }
+
 echo "== build"
 OUT=$("$BIN" build "$WORK/$APP" 2>&1); rc=$?
 echo "$OUT"
 [ $rc -eq 0 ] && ok "build exited 0" || bad "build exited $rc"
-[ "$OUT" = "${IMAGE}:${SHA}" ] && ok "printed reference matches localhost/kuadrat-<slug>:<sha>" || bad "reference was '$OUT', expected '${IMAGE}:${SHA}'"
+[ "$OUT" = "$(expected)" ] && ok "printed reference matches localhost/kuadrat-<slug>:<sha>-<image-id>" || bad "reference was '$OUT', expected '$(expected)'"
 
 echo "== podman sees the image"
-podman image exists "${IMAGE}:${SHA}" && ok "image ${IMAGE}:${SHA} exists" || bad "image not found"
+podman image exists "$OUT" && ok "image $OUT exists" || bad "image not found"
 
 echo "== build with a relative '.' path"
 OUT2=$( cd "$WORK/$APP" && "$BIN" build . 2>&1 ); rc2=$?
 echo "$OUT2"
 [ $rc2 -eq 0 ] && ok "build . exited 0" || bad "build . exited $rc2"
-[ "$OUT2" = "${IMAGE}:${SHA}" ] && ok "build . printed reference matches localhost/kuadrat-<slug>:<sha>" || bad "build . reference was '$OUT2', expected '${IMAGE}:${SHA}'"
+[ "$OUT2" = "$(expected)" ] && ok "build . printed reference matches localhost/kuadrat-<slug>:<sha>-<image-id>" || bad "build . reference was '$OUT2', expected '$(expected)'"
 
 echo "== detect rejects a non-repo"
 mkdir -p "$WORK/norepo"
@@ -62,7 +65,7 @@ echo "== RESULT"
 echo "  passed: $pass    failed: $fail"
 
 # Clean up the built image and the workdir.
-podman rmi -f "${IMAGE}:${SHA}" >/dev/null 2>&1
+podman rmi -f "$OUT" "${IMAGE}:${SHA}" >/dev/null 2>&1
 rm -rf "$WORK"
 [ $fail -eq 0 ] && echo "  G2 BUILD ACCEPTANCE: PASS" || echo "  G2 BUILD ACCEPTANCE: FAIL"
 exit $fail

@@ -274,16 +274,12 @@ address into the `.socket` unit, where `Config::validate`'s loopback refusal no 
 Revisit only with a replacement for that guard: the daemon would have to check the address of the
 socket it inherits and refuse a non-loopback one, which is the same rule enforced one step later.
 
-## H7 acceptance — UNRUN
+## H7 acceptance — UNRUN (CLOSED, 2026-12-31)
 
-`scripts/serve-acceptance.sh` exists and is wired into `scripts/verify-all.sh`, but it has never
-been run. It needs root (system Quadlet units + `daemon-reload`) and starts a real daemon on this
-host, which is why it is not run automatically. Run it with:
-
-```bash
-PATH=$HOME/.cargo/bin:$PATH cargo build --release
-sudo bash scripts/serve-acceptance.sh
-```
+`scripts/serve-acceptance.sh` runs with every other acceptance script in the `acceptance` job of
+`.github/workflows/ci.yml`, on Podman 4.9, the series where the hang below was recorded. Locally,
+`scripts/verify-all.sh` needs root and shares `/var/lib/kuadrat` with an installed daemon, so use a
+host whose workloads you can disturb.
 
 ## From H7 acceptance — a local deploy hung in Healthcheck, unexplained
 

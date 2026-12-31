@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # kuadrat phase-1 real-host acceptance.
-# Run as root:  sudo bash kuadrat-acceptance.sh
+# Run as root:  sudo bash scripts/acceptance.sh
 # Expects the release binary to already be built (as your normal user).
 
 set -uo pipefail
 
-BIN=/home/kyy/devbox/kuadrat/target/release/kuadrat
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/target/release/kuadrat
 SPEC=/tmp/kuadrat-acceptance-spec.json
 NAME=acceptance-demo
 SLUG=acceptance-demo
@@ -18,7 +18,7 @@ bad()  { echo "  FAIL  $1"; fail=$((fail+1)); }
 step() { echo; echo "== $1"; }
 
 [ -x "$BIN" ] || { echo "FATAL: $BIN not found. Build it first as your normal user:"; \
-                   echo "  cd ~/devbox/kuadrat && PATH=\$HOME/.cargo/bin:\$PATH cargo build --release"; exit 1; }
+                   echo "  PATH=\$HOME/.cargo/bin:\$PATH cargo build --release"; exit 1; }
 
 echo "kuadrat phase-1 acceptance"
 echo "binary : $BIN"
