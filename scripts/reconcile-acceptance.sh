@@ -27,7 +27,7 @@ echo "kuadrat G5 reconcile acceptance"
 mkdir -p "$WORK/$APP"
 cat > "$WORK/$APP/Containerfile" <<'EOF'
 FROM docker.io/library/alpine:3
-CMD ["sh", "-c", "echo up; sleep 3600"]
+CMD ["sh", "-c", "trap 'exit 0' TERM; echo up; sleep 3600 & wait"]
 EOF
 cat > "$WORK/$APP/kuadrat.json" <<'EOF'
 {"name":"g5demo","image":"","command":null,"env":[],"ports":[],"volumes":[],

@@ -25,11 +25,13 @@ echo "binary : $BIN"
 echo "podman : $(podman --version 2>/dev/null || echo MISSING)"
 echo "unit   : $UNIT_FILE"
 
+# The test apps trap TERM: a shell running as PID 1 ignores it otherwise, and
+# podman waits 10 seconds before killing the container on every stop.
 cat > "$SPEC" <<'EOF'
 {
   "name": "acceptance-demo",
   "image": "docker.io/library/alpine:3",
-  "command": ["sh", "-c", "echo kuadrat acceptance running; sleep 3600"],
+  "command": ["sh", "-c", "trap 'exit 0' TERM; echo kuadrat acceptance running; sleep 3600 & wait"],
   "env": [["GREETING", "hello world"]],
   "ports": [],
   "volumes": [],
@@ -51,7 +53,7 @@ step "1. apply"
 grep -q '^# kuadrat-managed: true' "$UNIT_FILE" 2>/dev/null && ok "managed marker present" || bad "managed marker missing"
 grep -q 'MemoryMax=128M' "$UNIT_FILE" 2>/dev/null && ok "MemoryMax rendered" || bad "MemoryMax missing"
 # I1 regression: the spaced argument must be quoted, not split
-grep -q 'Exec=sh -c "echo kuadrat acceptance running; sleep 3600"' "$UNIT_FILE" 2>/dev/null \
+grep -qF "Exec=sh -c \"trap 'exit 0' TERM; echo kuadrat acceptance running; sleep 3600 & wait\"" "$UNIT_FILE" 2>/dev/null \
   && ok "I1: Exec= argument correctly quoted" || { bad "I1: Exec= quoting wrong"; grep '^Exec=' "$UNIT_FILE"; }
 
 step "2. systemd sees it"
@@ -96,7 +98,7 @@ rm -f /tmp/kuadrat-inject-spec.json
 step "7. A % reaches podman and systemd as written"
 PCT=kuadrat-100h-pct
 cat > /tmp/kuadrat-pct-spec.json <<'EOF'
-{"name":"100%h pct","image":"docker.io/library/alpine:3","command":["sleep","3600"],"env":[],"ports":[],
+{"name":"100%h pct","image":"docker.io/library/alpine:3","command":["sh","-c","trap 'exit 0' TERM; sleep 3600 & wait"],"env":[],"ports":[],
  "volumes":[],"secrets":[],"memory_max":null,"health_cmd":"echo '%{http_code}' %H","restart_policy":"Always"}
 EOF
 "$BIN" apply /tmp/kuadrat-pct-spec.json >/dev/null 2>&1

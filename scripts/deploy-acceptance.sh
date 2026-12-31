@@ -31,12 +31,13 @@ trap cleanup EXIT
 echo "kuadrat G4b deploy acceptance"
 echo "podman : $(podman --version 2>/dev/null || echo MISSING)"
 
-# A fixture repo: a working app that stays up, plus a kuadrat.json.
+# A fixture repo: a working app that stays up, plus a kuadrat.json. It traps TERM
+# because PID 1 ignores it otherwise, which costs 10 seconds on every stop.
 mkdir -p "$WORK/$APP"
 cat > "$WORK/$APP/Containerfile" <<'EOF'
 FROM docker.io/library/alpine:3
 COPY content /content
-CMD ["sh", "-c", "echo v1 up; sleep 3600"]
+CMD ["sh", "-c", "trap 'exit 0' TERM; echo v1 up; sleep 3600 & wait"]
 EOF
 echo one > "$WORK/$APP/content"
 printf one | "$BIN" secret set "$SECRET" >/dev/null
@@ -78,7 +79,7 @@ podman image exists "$OLDEST" && bad "the oldest image is still there" || ok "th
 echo "== an app that crashes after start is rolled back"
 GOOD=$(podman inspect --format '{{.Image}}' "$UNIT")
 cp "$WORK/$APP/Containerfile" "$WORK/Containerfile.good"
-sed -i 's/sleep 3600/sleep 3; exit 1/' "$WORK/$APP/Containerfile"
+sed -i 's/sleep 3600 & wait/sleep 3; exit 1/' "$WORK/$APP/Containerfile"
 OUTC=$("$BIN" deploy "$APP" "$WORK/$APP" 2>&1); echo "$OUTC"
 echo "$OUTC" | grep -q 'RolledBack' && ok "crash loop -> RolledBack" || bad "crash loop was not rolled back"
 [ "$(podman inspect --format '{{.Image}}' "$UNIT")" = "$GOOD" ] && ok "the previous image is running again" || bad "rollback did not restore the previous image"
